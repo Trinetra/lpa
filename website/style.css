@@ -43,7 +43,7 @@ h3 em { color: var(--muted); font-family: var(--sans); font-weight: 300; font-si
 section { padding: clamp(72px, 12vw, 140px) 16px; max-width: 1180px; margin: 0 auto; }
 .center { text-align: center; }
 .muted { color: var(--muted); }
-.eyebrow { font-size: .72rem; letter-spacing: .32em; text-transform: uppercase; color: var(--accent); margin: 0 0 1rem; font-weight: 400; }
+.eyebrow { font-size: .8rem; letter-spacing: .32em; text-transform: uppercase; color: var(--accent); margin: 0 0 1rem; font-weight: 400; }
 
 /* Nav */
 .nav { position: fixed; inset: 0 0 auto 0; z-index: 10; display: flex; align-items: center; justify-content: space-between; gap: 24px; padding: 14px clamp(16px, 4vw, 40px); background: linear-gradient(var(--bg), rgba(11,9,8,0)); transition: background .3s; }
@@ -101,6 +101,19 @@ section { padding: clamp(72px, 12vw, 140px) 16px; max-width: 1180px; margin: 0 a
 .split figure { margin: 0; }
 .prose p { margin: 0 0 1.1em; color: var(--prose); }
 .prose .eyebrow { color: var(--accent); }
+/* About: the text above swaps with the tab chosen below it (site.js). */
+#about { align-items: start; }
+.bio-tablist { display: flex; flex-wrap: wrap; gap: 4px 22px; margin-top: 28px; border-top: 1px solid var(--line); }
+.bio-tablist button { all: unset; cursor: pointer; padding: 10px 0; margin-top: -1px; border-top: 1px solid transparent; font-size: .72rem; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); transition: color .2s, border-color .2s; }
+.bio-tablist button:hover { color: var(--ink); }
+.bio-tablist button[aria-selected="true"] { color: var(--accent); border-top-color: var(--accent); }
+.bio-tablist button:focus-visible { outline: 1px solid var(--accent); outline-offset: 4px; }
+.bio-stage { overflow: hidden; }
+.bio-pane > :last-child { margin-bottom: 0; }
+.bio-list { list-style: none; padding: 0; margin: 0 0 1.1em; color: var(--prose); }
+.bio-list li { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); gap: 12px; padding: 6px 0; }
+.bio-list b { font-weight: 400; color: var(--accent); font-family: var(--serif); }
+@media (min-width: 801px) { #about figure { position: sticky; top: 96px; } }
 @media (max-width: 800px) { .split { grid-template-columns: 1fr; } .split.reverse figure { order: 0; } .split figure { max-width: 420px; } }
 
 /* Works */

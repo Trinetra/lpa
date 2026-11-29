@@ -61,6 +61,37 @@ document.querySelectorAll(".play-link").forEach((a) =>
   a.addEventListener("click", (e) => { e.preventDefault(); play(document.getElementById("watch"), a.dataset.video); })
 );
 
+// About tabs: one panel whose content swaps, easing its height to the new text.
+const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+const bioTabs = [...document.querySelectorAll(".bio-tablist [role=tab]")];
+const bioStage = document.querySelector(".bio-stage");
+const showBio = (tab) => {
+  if (tab.getAttribute("aria-selected") === "true") return;
+  const from = bioStage.offsetHeight;
+  bioTabs.forEach((t) => {
+    const on = t === tab;
+    t.setAttribute("aria-selected", on);
+    t.tabIndex = on ? 0 : -1;
+    document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+  });
+  if (reduceMotion.matches || !bioStage.animate) return;
+  const to = bioStage.offsetHeight;
+  bioStage.animate({ height: [`${from}px`, `${to}px`] }, { duration: 300, easing: "ease" });
+  document.getElementById(tab.getAttribute("aria-controls")).animate(
+    { opacity: [0, 1], transform: ["translateY(6px)", "none"] }, { duration: 300, easing: "ease" });
+};
+bioTabs.forEach((tab, i) => {
+  tab.addEventListener("click", () => showBio(tab));
+  tab.addEventListener("keydown", (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const next = bioTabs[(i + step + bioTabs.length) % bioTabs.length];
+    next.focus();
+    showBio(next);
+  });
+});
+
 // Gallery lightbox.
 const box = document.getElementById("lightbox");
 const boxImg = box.querySelector("img");
