@@ -205,13 +205,30 @@ footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 32
 /* Past events page */
 .past-intro { padding-top: clamp(112px, 14vw, 160px); padding-bottom: 0; }
 .past-intro h1 { font-size: clamp(2.4rem, 5vw, 3.6rem); }
-.past { max-width: 960px; margin: 0 auto; padding: clamp(48px, 8vw, 80px) 16px; border-top: 1px solid var(--line); }
+.past { max-width: 1120px; margin: 0 auto; padding: clamp(40px, 6vw, 64px) 16px; border-top: 1px solid var(--line); }
 .past:first-of-type { border-top: 0; }
-.past h2 { margin-bottom: .2em; }
+.past .eyebrow { margin-bottom: .7rem; }
+.past h2 { font-size: clamp(1.7rem, 3vw, 2.2rem); margin-bottom: .25em; }
 .past .where { color: var(--muted); margin: 0 0 1.2em; }
-.past .prose-text { color: var(--prose); max-width: 720px; white-space: pre-line; }
-.past .gallery { margin-top: 32px; }
-.past .videos { margin-top: 32px; }
+.past .prose-text { color: var(--prose); max-width: 640px; white-space: pre-line; font-size: .95rem; margin: 0; }
+.past-media { margin-top: 28px; }
+.past-text, .past-media { min-width: 0; } /* else the photo slider's full width props the page open on phones */
+.past .gallery, .past .videos, .past .insta-row { margin-top: 0; }
+.past .videos { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.past .player { margin-top: 0; margin-bottom: 20px; }
+/* Desktop/tablet: photos as an even grid of same-shape tiles (full photo in the lightbox). */
+@media (min-width: 701px) {
+  .past .gallery { columns: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+  .past .gallery a { margin: 0; }
+  .past .gallery img { aspect-ratio: 4 / 5; height: auto; object-fit: cover; display: block; }
+  .past .gallery + .gallery-count + .player, .past .gallery + .gallery-count + .player + .videos { margin-top: 28px; }
+}
+/* Wide screens: text beside its photos/videos. */
+@media (min-width: 900px) {
+  .past.split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 56px; align-items: start; }
+  .past.split .past-media { margin-top: 0; }
+  .past .insta-row .insta-card { max-width: 420px; }
+}
 .past-empty { color: var(--muted); }
 .back { padding: 0 16px 64px; }
 .back a { color: var(--accent); text-decoration: none; letter-spacing: .1em; font-size: .85rem; }
@@ -237,6 +254,11 @@ footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 32
 .insta-card { flex: 1 1 320px; max-width: 480px; }
 .insta-card > a { display: block; padding: 18px; border: 1px solid var(--line); color: var(--accent); text-decoration: none; letter-spacing: .12em; text-transform: uppercase; font-size: .78rem; }
 .insta-card .instagram-media { margin: 0 !important; min-width: 0 !important; width: 100% !important; }
+.insta-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 0; }
+.insta-link { font-size: .74rem; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); text-decoration: none;
+  border: 1px solid var(--line); padding: 8px 14px; }
+.insta-link[aria-expanded="true"] { border-color: var(--accent); }
+.past .insta-panel { max-width: 420px; margin-top: 16px; }
 .upcoming .insta-panel { grid-column: 1 / -1; max-width: 480px; margin-top: 16px; }
 footer .made-with { display: block; margin-top: 10px; font-size: .68rem; letter-spacing: .1em; opacity: .7; }
 footer .made-with .heart { color: var(--muted); }

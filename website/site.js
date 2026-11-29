@@ -258,6 +258,26 @@ function instaEmbed(card) {
   instaScript.then(() => window.instgrm && window.instgrm.Embeds.process());
 }
 
+// Past events with photos/videos: Instagram posts are links that open the
+// embed inline under them on tap (and close it on a second tap).
+document.querySelectorAll(".insta-link[data-insta]").forEach((a) => {
+  a.setAttribute("aria-expanded", "false");
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    const links = a.parentElement;
+    const open = links.nextElementSibling && links.nextElementSibling.classList.contains("insta-panel") ? links.nextElementSibling : null;
+    const wasThis = open && open.dataset.insta === a.dataset.insta;
+    if (open) open.remove();
+    links.querySelectorAll(".insta-link").forEach((x) => x.setAttribute("aria-expanded", "false"));
+    if (wasThis) return;
+    const panel = el("div", "insta-panel insta-card");
+    panel.dataset.insta = a.dataset.insta;
+    links.after(panel);
+    a.setAttribute("aria-expanded", "true");
+    instaEmbed(panel);
+  });
+});
+
 const instaCards = document.querySelectorAll(".insta-card[data-insta]");
 if (instaCards.length) {
   const io = new IntersectionObserver((entries) => entries.forEach((e) => {

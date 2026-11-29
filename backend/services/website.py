@@ -110,7 +110,8 @@ def _fmt_date(iso: str | None) -> str:
 
 
 def render_archive(entries: list) -> str:
-    """Past events page: published entries, newest first. Each gets its own
+    """Past events page: published entries, newest first. Text on the left,
+    photos/videos on the right (stacked on phones). Each entry gets its own
     video player scope and its own photo slider."""
     out = []
     for e in entries:
@@ -118,29 +119,45 @@ def render_archive(entries: list) -> str:
         if e.get("end_date") and e["end_date"] != e.get("date"):
             when = f"{when} – {_fmt_date(e['end_date'])}"
         where = ", ".join(x for x in (e.get("venue"), e.get("city")) if x)
-        lines = ['  <article class="past" data-player-scope>', f'    <p class="eyebrow">{_e(when)}</p>',
-                 f'    <h2>{_e(e.get("title"))}</h2>']
+        photos = [p for p in e.get("photos", []) if not p.get("hidden")]
+        videos = e.get("videos", [])
+        insta = e.get("instagram", [])
+
+        text = ['    <div class="past-text">', f'      <p class="eyebrow">{_e(when)}</p>',
+                f'      <h2>{_e(e.get("title"))}</h2>']
         if where:
-            lines.append(f'    <p class="where">{_e(where)}</p>')
+            text.append(f'      <p class="where">{_e(where)}</p>')
         if e.get("description"):
-            lines.append(f'    <p class="prose-text">{_e(e["description"])}</p>')
-        if e.get("photos"):
-            lines.append('    <div class="gallery">')
-            lines.append(render_gallery(e["photos"]))
-            lines.append('    </div>')
-            lines.append('    <p class="gallery-count" aria-hidden="true"></p>')
-        if e.get("instagram"):
-            # Official Instagram embeds, loaded by site.js only when scrolled
-            # near — until then (or if Instagram is blocked) it's a plain link.
-            lines.append('    <div class="insta-row">')
-            for url in e["instagram"]:
-                lines.append(f'      <div class="insta-card" data-insta="{_e(url)}"><a href="{_e(url)}" target="_blank" rel="noopener">View on Instagram</a></div>')
-            lines.append('    </div>')
-        if e.get("videos"):
-            lines += ['    <div class="player" hidden>', '      <div class="player-frame"></div>',
-                      '      <p class="player-title"></p>', '    </div>', '    <ul class="videos">',
-                      render_videos(e["videos"]), '    </ul>',
-                      '    <p class="gallery-count" aria-hidden="true"></p>']
+            text.append(f'      <p class="prose-text">{_e(e["description"])}</p>')
+
+        media = []
+        if photos:
+            media += ['      <div class="gallery">', render_gallery(photos), '      </div>',
+                      '      <p class="gallery-count" aria-hidden="true"></p>']
+        if videos:
+            media += ['      <div class="player" hidden>', '        <div class="player-frame"></div>',
+                      '        <p class="player-title"></p>', '      </div>', '      <ul class="videos">',
+                      render_videos(videos), '      </ul>',
+                      '      <p class="gallery-count" aria-hidden="true"></p>']
+        if insta and media:
+            # Alongside photos/videos, posts stay tap-to-open links (site.js
+            # embeds them inline) rather than tall cards competing with them.
+            links = [f'<a class="insta-link" href="{_e(u)}" data-insta="{_e(u)}" target="_blank" rel="noopener">'
+                     f'Instagram{f" {i}" if len(insta) > 1 else ""}</a>' for i, u in enumerate(insta, 1)]
+            text.append(f'      <p class="insta-links">{" ".join(links)}</p>')
+        elif insta:
+            # No photos or videos: the posts are the media. Official embeds,
+            # loaded by site.js only when scrolled near — until then (or if
+            # Instagram is blocked) each is a plain link.
+            media.append('      <div class="insta-row">')
+            for url in insta:
+                media.append(f'        <div class="insta-card" data-insta="{_e(url)}"><a href="{_e(url)}" target="_blank" rel="noopener">View on Instagram</a></div>')
+            media.append('      </div>')
+        text.append('    </div>')
+
+        lines = [f'  <article class="past{" split" if media else ""}" data-player-scope>', *text]
+        if media:
+            lines += ['    <div class="past-media">', *media, '    </div>']
         lines.append('  </article>')
         out.append("\n".join(lines))
     if not out:

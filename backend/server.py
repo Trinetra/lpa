@@ -5181,10 +5181,18 @@ async def get_website_archive(user: dict = Depends(get_current_user)):
     return {"entries": entries, "suggestions": suggestions[:30]}
 
 def _archive_fields(body: ArchiveEntryIn) -> dict:
+    start = _valid_iso_date(body.date, "Date")
+    end = _valid_iso_date(body.end_date, "End date")
+    # A wrong year (e.g. 2027 for 2026) would otherwise save fine and silently
+    # reorder the newest-first page, making other entries look like they vanished.
+    today = datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    for value, label in ((start, "date"), (end, "end date")):
+        if value and value > today:
+            raise HTTPException(status_code=400, detail=f"The {label} ({value}) is in the future — past events need a date that has already happened. Please check the year.")
     return {
         "title": body.title.strip(),
-        "date": _valid_iso_date(body.date, "Date"),
-        "end_date": _valid_iso_date(body.end_date, "End date"),
+        "date": start,
+        "end_date": end,
         "city": (body.city or "").strip() or None,
         "venue": (body.venue or "").strip() or None,
         "description": (body.description or "").strip() or None,
