@@ -162,6 +162,8 @@ cite { font-style: normal; color: var(--muted); font-size: .85rem; letter-spacin
 .honours ul { list-style: none; padding: 0; margin: 0; }
 .honours li { display: flex; justify-content: space-between; gap: 24px; padding: 14px 0; border-top: 1px solid var(--line); }
 .honours li span { color: var(--muted); }
+.photo-link { color: inherit; text-decoration: underline; text-decoration-color: var(--accent); text-underline-offset: 4px; }
+.photo-link:hover { color: var(--accent); }
 
 /* Pravaaha + contact */
 .button { display: inline-block; padding: 12px 28px; border: 1px solid var(--accent); color: var(--accent); text-decoration: none; letter-spacing: .14em; text-transform: uppercase; font-size: .78rem; transition: background .2s, color .2s; }

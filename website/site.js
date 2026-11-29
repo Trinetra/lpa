@@ -74,6 +74,15 @@ document.querySelectorAll(".gallery a").forEach((a) =>
     box.hidden = false;
   })
 );
+// Single photos linked from text (e.g. an award) — open on phones too.
+document.querySelectorAll("a[data-lightbox]").forEach((a) =>
+  a.addEventListener("click", (e) => {
+    e.preventDefault();
+    boxImg.src = a.href;
+    boxImg.alt = a.dataset.alt || "";
+    box.hidden = false;
+  })
+);
 const close = () => { box.hidden = true; boxImg.src = ""; };
 box.addEventListener("click", close);
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
