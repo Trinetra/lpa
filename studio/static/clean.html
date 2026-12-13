@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Adavu Studio — Clean</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div>
+      <h1>Clean up poses</h1>
+      <p class="tagline">Erase leftover background, restore anything cut off by mistake</p>
+    </div>
+    <nav class="pages"></nav>
+  </header>
+
+  <section class="hero">
+    <button id="btnNext" class="primary big">Get next image</button>
+    <div>
+      <div id="counts" class="muted">Loading…</div>
+      <span id="status" class="status" role="status"></span>
+    </div>
+  </section>
+
+  <div class="shelf-head"><h2>Your images in progress</h2></div>
+  <div id="mine"></div>
+
+  <div class="shelf-head">
+    <h2>Leaderboard</h2>
+    <div class="seg" id="lbRange">
+      <button class="toggle on" data-days="7">Last 7 days</button>
+      <button class="toggle" data-days="0">All time</button>
+    </div>
+  </div>
+  <p class="muted lb-rule">+1 for every image you finish · −1 for every one that's sent back to be redone</p>
+  <div id="board"></div>
+</div>
+
+<script type="module">
+import { el, api, baseName, escapeHtml, initPage } from '/static/common.js';
+import { editPose, act } from '/static/pose.js';
+
+function status(msg, kind){ el('status').textContent = msg; el('status').className = 'status ' + (kind || ''); }
+
+let days = 7;
+const MEDAL = ['', '🥇', '🥈', '🥉'];
+
+async function board(){
+  const rs = await api('/api/leaderboard?days=' + days);
+  el('board').innerHTML = rs.length ? `<table class="list board">
+    <thead><tr><th></th><th>Helper</th><th class="num">Points</th><th class="num">Finished</th><th class="num">Sent back</th></tr></thead>
+    <tbody>${rs.map(r=>`<tr class="${r.me ? 'me' : ''}">
+      <td class="rank">${MEDAL[r.rank] && r.points > 0 ? MEDAL[r.rank] : r.rank}</td>
+      <td>${escapeHtml(r.name)}${r.me ? ' <span class="you">you</span>' : ''}</td>
+      <td class="num pts">${r.points}</td><td class="num">${r.cleaned}</td><td class="num">${r.sent_back}</td>
+    </tr>`).join('')}</tbody></table>`
+    : '<p class="empty">No helpers yet.</p>';
+  const me = rs.find(r=>r.me);
+  return me ? ` · ${me.points} point${me.points === 1 ? '' : 's'}` + (days ? ' in the last 7 days' : '') : '';
+}
+el('lbRange').querySelectorAll('button').forEach(b=>b.onclick = ()=>{
+  days = Number(b.dataset.days);
+  el('lbRange').querySelectorAll('button').forEach(x=>x.classList.toggle('on', x === b));
+  tried(refresh);
+});
+
+async function refresh(){
+  const [q, pts] = await Promise.all([api('/api/queue'), board()]);
+  el('counts').textContent = `${q.waiting} waiting · ${q.mine.length} in progress · ${q.done} finished by you${pts}`;
+  el('btnNext').disabled = !q.waiting;
+  el('mine').innerHTML = q.mine.length ? '<div class="grid roomy">' + q.mine.map(p=>`
+    <div class="card">
+      <div class="shot" data-open="${p.id}" title="Open">
+        <img src="/api/poses/${p.id}/thumb.img?v=${p.rev}" alt="">
+        <span class="badge">${escapeHtml(p.tag)}</span>
+      </div>
+      ${p.note ? `<p class="note" style="margin:.4rem;">${escapeHtml(p.note)}</p>` : ''}
+      <div class="foot"><span class="cap">${escapeHtml(baseName(p))}</span></div>
+      <div class="tools">
+        <button class="primary" data-open="${p.id}">Open</button>
+        <button data-back="${p.id}">Give back</button>
+      </div>
+    </div>`).join('') + '</div>'
+    : '<p class="empty">Nothing in progress. Press “Get next image” to start.</p>';
+  el('mine').querySelectorAll('[data-open]').forEach(n=>n.onclick = ()=>open(Number(n.dataset.open)));
+  el('mine').querySelectorAll('[data-back]').forEach(n=>n.onclick = ()=>tried(async ()=>{
+    if(!confirm('Give this image back so someone else can clean it? Your work so far is kept.')) return;
+    await act(q.mine.find(p=>p.id === Number(n.dataset.back)), 'giveback');
+    await refresh();
+  }));
+}
+
+async function tried(fn){ try{ await fn(); }catch(err){ status(err.message, 'err'); } }
+
+let opening = false;
+function open(id){
+  if(opening) return;
+  opening = true;
+  status('Opening…');
+  const reload = ()=>tried(refresh);
+  return tried(async ()=>{
+    await editPose(id, {
+      onClose: reload,
+      actions: [
+        { label: 'Done', run: p=>act(p, 'done').then(()=>status('Sent for review. +1 point, thank you!', 'ok')) },
+        { label: 'Done, next image', primary: true, run: async p=>{
+          await act(p, 'done');
+          status('+1 point!', 'ok');
+          setTimeout(next, 0); // after this editor has closed
+        } },
+      ],
+    });
+    status('');
+  }).finally(()=>{ opening = false; });
+}
+
+async function next(){
+  await tried(async ()=>{
+    el('btnNext').disabled = true;
+    try{
+      const p = await api('/api/queue/next', { method:'POST' });
+      await refresh();
+      await open(p.id);
+    }finally{
+      const note = el('status').textContent, cls = el('status').className;
+      await refresh();
+      el('status').textContent = note; el('status').className = cls;
+    }
+  });
+}
+el('btnNext').onclick = next;
+
+await initPage();
+tried(refresh);
+</script>
+</body>
+</html>

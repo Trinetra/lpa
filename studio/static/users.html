@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Adavu Studio — Helpers</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div>
+      <h1>Helpers</h1>
+      <p class="tagline">Add the friends who clean your images, and share their PINs</p>
+    </div>
+    <nav class="pages"></nav>
+  </header>
+
+  <form class="hero" id="addForm">
+    <label style="margin:0;flex:1;min-width:180px;">Name <input id="name" maxlength="80" required></label>
+    <label style="margin:0;flex:1;min-width:200px;">Email <input id="email" type="email" maxlength="200" required></label>
+    <button class="primary">Add helper</button>
+    <label id="sendWrap" class="hidden" style="margin:0;flex-direction:row;align-items:center;gap:.4rem;cursor:pointer;">
+      <input type="checkbox" id="sendPin" checked style="width:auto;"> Email PINs to helpers</label>
+    <button type="button" id="btnMail" class="hidden" style="margin-left:auto;">✉ Email helpers</button>
+  </form>
+  <p class="status" id="status" role="status"></p>
+  <table class="list">
+    <thead><tr><th>Name</th><th>Email</th><th>Images cleaned</th><th>Sent back</th><th>Points</th><th></th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+</div>
+
+<dialog id="pinDlg"><form method="dialog">
+  <h2>PIN for <span id="pinName"></span></h2>
+  <p id="pinSent"></p>
+  <pre id="pinText"></pre>
+  <div class="actions"><button type="button" id="btnCopy">Copy</button><button class="primary">Close</button></div>
+</form></dialog>
+
+<dialog id="mailDlg"><form id="mailForm">
+  <h2>Email helpers</h2>
+  <div id="mailTo" style="display:flex;flex-wrap:wrap;gap:.3rem 1rem;margin-bottom:.8rem;"></div>
+  <label>Subject <input id="mailSubject" maxlength="150" required></label>
+  <label>Message <textarea id="mailMsg" rows="7" maxlength="5000" required></textarea></label>
+  <p class="muted" style="font-size:.8rem;">Each helper gets their own copy, with a link to the studio. Replies come to your email.</p>
+  <p class="status" id="mailStatus" role="alert"></p>
+  <div class="actions"><button type="button" id="mailCancel">Close</button><button class="primary" id="mailSend">Send</button></div>
+</form></dialog>
+
+<script type="module">
+import { el, api, escapeHtml, initPage } from '/static/common.js';
+
+function status(msg, kind){ el('status').textContent = msg; el('status').className = 'status ' + (kind || ''); }
+async function tried(fn){ status(''); try{ await fn(); }catch(err){ status(err.message, 'err'); } }
+
+function showPin(r){
+  el('pinName').textContent = r.name;
+  el('pinSent').className = 'status ' + (r.email_error ? 'err' : r.email_error === null ? 'ok' : '');
+  el('pinSent').textContent = r.email_error === null ? `Emailed to ${r.email}. Here it is too, in case it doesn't arrive:`
+    : r.email_error ? `The email didn't go (${r.email_error}) Send this to them yourself:`
+    : "Send this to them now. The PIN won't be shown again, but you can always make a new one.";
+  el('pinText').textContent = `Adavu pose cleaning\n${location.origin}\nEmail: ${r.email}\nPIN: ${r.pin}`;
+  el('btnCopy').textContent = 'Copy';
+  el('pinDlg').showModal();
+}
+el('btnCopy').onclick = async ()=>{
+  try{ await navigator.clipboard.writeText(el('pinText').textContent); el('btnCopy').textContent = 'Copied'; }
+  catch{ el('btnCopy').textContent = 'Select the text and copy it'; }
+};
+
+let helpers = [], me;
+async function refresh(){
+  const us = await api('/api/users');
+  helpers = us.filter(u=>u.active && u.role === 'cleaner');
+  el('btnMail').disabled = !helpers.length;
+  el('rows').innerHTML = us.filter(u=>u.active).map(u=>`<tr>
+    <td>${escapeHtml(u.name)}</td><td class="muted">${escapeHtml(u.email)}</td><td>${u.cleaned}</td><td>${u.role === 'cleaner' ? u.sent_back : ''}</td><td>${u.role === 'cleaner' ? u.points : ''}</td>
+    <td style="text-align:right;">${u.role === 'expert' ? '<span class="muted">expert</span>' : `
+      <button data-pin="${u.id}">New PIN</button> <button class="danger" data-del="${u.id}">Remove</button>`}</td></tr>`).join('');
+  const name = id=>us.find(u=>u.id === Number(id)).name;
+  el('rows').querySelectorAll('[data-pin]').forEach(b=>b.onclick = ()=>tried(async ()=>{
+    if(!confirm(`Make a new PIN for ${name(b.dataset.pin)}? The old one stops working.`)) return;
+    showPin(await api(`/api/users/${b.dataset.pin}/pin`, { method:'POST', json:{ send: sending() } }));
+  }));
+  el('rows').querySelectorAll('[data-del]').forEach(b=>b.onclick = ()=>tried(async ()=>{
+    if(!confirm(`Remove ${name(b.dataset.del)}? Images they haven't finished go back to the queue.`)) return;
+    await api(`/api/users/${b.dataset.del}`, { method:'DELETE' });
+    await refresh();
+  }));
+}
+
+el('addForm').onsubmit = e=>{
+  e.preventDefault();
+  tried(async ()=>{
+    const r = await api('/api/users', { method:'POST', json:{ email: el('email').value, name: el('name').value, send: sending() } });
+    el('addForm').reset();
+    showPin(r);
+    await refresh();
+  });
+};
+
+const sending = ()=>me.mail && el('sendPin').checked;
+
+el('btnMail').onclick = ()=>{
+  el('mailTo').innerHTML = `<label style="flex-direction:row;gap:.35rem;margin:0;color:var(--ivory);"><input type="checkbox" id="mailAll" checked style="width:auto;"> Everyone</label>`
+    + helpers.map(u=>`<label style="flex-direction:row;gap:.35rem;margin:0;color:var(--ivory);">
+      <input type="checkbox" data-to="${u.id}" checked style="width:auto;"> ${escapeHtml(u.name)}</label>`).join('');
+  const boxes = [...el('mailTo').querySelectorAll('[data-to]')];
+  el('mailAll').onchange = ()=>boxes.forEach(b=>b.checked = el('mailAll').checked);
+  boxes.forEach(b=>b.onchange = ()=>{ el('mailAll').checked = boxes.every(x=>x.checked); });
+  el('mailStatus').textContent = '';
+  el('mailDlg').showModal();
+};
+el('mailCancel').onclick = ()=>el('mailDlg').close();
+el('mailForm').onsubmit = async e=>{
+  e.preventDefault();
+  const to = [...el('mailTo').querySelectorAll('[data-to]:checked')].map(b=>Number(b.dataset.to));
+  const say = (m, k)=>{ el('mailStatus').textContent = m; el('mailStatus').className = 'status ' + (k || ''); };
+  if(!to.length){ say('Choose who to send it to.', 'err'); return; }
+  el('mailSend').disabled = true;
+  say(`Sending to ${to.length}…`);
+  try{
+    const r = await api('/api/mail', { method:'POST', json:{ to, subject: el('mailSubject').value, message: el('mailMsg').value } });
+    if(r.failed.length) say(`Sent ${r.sent}. Not sent to: ${r.failed.join(', ')}.`, 'err');
+    else{ say(`Sent to ${r.sent}.`, 'ok'); el('mailSubject').value = el('mailMsg').value = ''; }
+  }catch(err){ say(err.message, 'err'); }
+  finally{ el('mailSend').disabled = false; }
+};
+
+me = await initPage();
+el('sendWrap').classList.toggle('hidden', !me.mail);
+el('btnMail').classList.toggle('hidden', !me.mail);
+tried(refresh);
+</script>
+</body>
+</html>

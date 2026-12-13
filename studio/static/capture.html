@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Adavu Studio — Capture</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+
+  <header class="topbar">
+    <div>
+      <h1>Adavu Pose Capture</h1>
+      <p class="tagline">Capture poses and label them; your helpers do the cleaning</p>
+      <nav class="pages"></nav>
+    </div>
+    <div class="muted" style="font-size:.78rem;text-align:right;">
+      <div><span class="kbd">Space</span> play/pause</div>
+      <div><span class="kbd">←</span> <span class="kbd">→</span> step frame</div>
+      <div><span class="kbd">C</span> capture</div>
+    </div>
+  </header>
+
+  <!-- Shown only when a previous session is found in IndexedDB. Nothing loads
+       until she chooses, so a stale session cannot quietly mix into a new one. -->
+  <div id="restoreBar" class="restore-bar hidden">
+    <span class="restore-icon">⟳</span>
+    <div class="restore-text">
+      <strong>Your last session is still here.</strong>
+      <span id="restoreInfo" class="muted"></span>
+    </div>
+    <button id="btnRestore" class="primary">Restore</button>
+    <button id="btnDiscard">Discard</button>
+  </div>
+
+  <section class="loader" id="loader">
+    <h2>Open a video</h2>
+    <p class="helper">Pick any video file, or drag one here.</p>
+    <div>
+      <input type="file" id="videoInput" accept="video/*" style="width:auto;font-size:.82rem;">
+      <span class="path-display" id="videoName"></span>
+    </div>
+  </section>
+
+  <div class="fields">
+    <label>Bani
+      <input id="fBani" list="dlBani" placeholder="e.g. Kalakshetra" autocomplete="off">
+      <datalist id="dlBani"></datalist>
+    </label>
+    <label>Movement
+      <input id="fMovement" list="dlMovement" placeholder="e.g. Natta" autocomplete="off">
+      <datalist id="dlMovement"></datalist>
+    </label>
+    <p class="field-note">Used for filenames: <span class="muted" id="namePreview">bani-movement-tag.png</span></p>
+  </div>
+
+  <div class="video-wrap">
+    <video id="video"></video>
+    <div class="no-video" id="noVideoMsg">Load a video to begin.</div>
+  </div>
+
+  <div class="player-controls">
+    <button id="btnRestart" title="Restart">⟲</button>
+    <button id="btnStepBack" title="Step back one frame (←)">⏮ frame</button>
+    <button id="btnPlayPause" title="Play / pause (Space)">▶</button>
+    <button id="btnStepFwd" title="Step forward one frame (→)">frame ⏭</button>
+    <select id="speedSelect" title="Playback speed">
+      <option value="0.25">0.25×</option>
+      <option value="0.5">0.5×</option>
+      <option value="1" selected>1×</option>
+    </select>
+    <span class="time-readout" id="timeReadout">00:00.00</span>
+  </div>
+  <div class="scrubber-row">
+    <input type="range" id="scrubber" min="0" max="1000" value="0" step="1">
+  </div>
+  <p class="kbd-hint"><span class="kbd">Space</span> play/pause · <span class="kbd">←</span>/<span class="kbd">→</span> step frame · <span class="kbd">C</span> capture pose</p>
+
+  <div class="capture-bar">
+    <button id="btnCapture" class="primary big">📷 Capture pose (C)</button>
+    <span class="status" id="status"></span>
+  </div>
+
+  <div class="shelf-head">
+    <h2>Captures <span class="muted" style="font-size:.75rem;" id="shelfCount"></span></h2>
+    <div class="shelf-actions">
+      <span class="status" id="exportStatus"></span>
+      <label class="scale-ctl" title="Scale every image down before it goes into the ZIP. 100% = original capture size.">Size
+        <input type="range" id="fScale" min="10" max="100" step="5" value="100">
+        <span id="fScaleVal">100%</span>
+      </label>
+      <button id="btnSend" class="primary" disabled>Send for cleaning</button>
+      <button id="btnClearSent" class="hidden">Clear sent</button>
+      <button id="btnExportPng" disabled>Export PNGs (ZIP)</button>
+      <button id="btnExportJpg" disabled>Export JPEGs</button>
+    </div>
+  </div>
+  <div id="shelf"><p class="empty">Captured poses appear here. Nothing is saved until you export.</p></div>
+
+</div>
+
+<!-- TAG MODAL -->
+<div id="tagModal" class="hidden">
+  <div class="backdrop">
+    <div class="modal">
+      <h2>Tag this capture</h2>
+      <div class="preview"><img id="tagPreview" alt="captured frame"></div>
+      <label>Tag <span class="muted">— matches this pose back to your document (e.g. 8a, 9b)</span>
+        <input id="fTag" placeholder="8a" autocomplete="off">
+      </label>
+      <p class="status" id="tagWarn"></p>
+      <div class="actions">
+        <button id="btnTagCancel">Cancel</button>
+        <button id="btnTagOk" class="primary">Add capture</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+/* ============================================================
+   Adavu Pose Capture 3
+   Flow: load any video -> play -> C to capture -> tag -> the shot
+   joins the shelf and auto-segments in the background while she
+   keeps capturing. Click a thumb to hand-fix the cutout. Export
+   the set at the end. Nothing touches disk until export.
+   ============================================================ */
+
+import { el, api, slugify, escapeHtml, downloadBlob, canvasToBlob, loadImage, baseName,
+         resolveNames, loadJSZip, maskBlob, initPage } from '/static/common.js';
+import { openEditor } from '/static/editor.js';
+
+/* ---------- config ---------- */
+const IMGLY_VERSION = '1.5.0';
+// The models are served per-version; a mismatch here fetches assets the code
+// can't use. @imgly derives this path from a PACKAGE_VERSION constant that
+// esm.sh's bundling drops, so it must be passed explicitly.
+const IMGLY_PUBLIC_PATH = `https://staticimgly.com/@imgly/background-removal-data/${IMGLY_VERSION}/dist/`;
+const LS_KEY = 'adavu-capture-vocab';
+
+/* ---------- state ---------- */
+const State = {
+  videoName: '',
+  shots: [],      // newest first
+};
+let seq = 0;
+let scrubbing = false;
+let imglyPromise = null;
+let refineQueue = Promise.resolve(); // serialised: one inference at a time
+
+/* ---------- session persistence ----------
+   Captures used to live only in memory, so a stray Back press (or a crash, or a
+   closed tab) binned the session — which is exactly what happened. beforeunload
+   does not save her: browsers suppress that prompt for many back navigations,
+   and it cannot run async work anyway.
+
+   IndexedDB, not localStorage: one 1080p capture is megabytes of JPEG + PNG and
+   the ~5MB localStorage quota would blow after a couple of shots. IDB stores
+   Blobs natively with hundreds of MB available.
+
+   What is stored: the source JPEG, the current cutout, and the AI baseline (so
+   Reset still works after a restore), each as a PNG/JPEG Blob rather than raw
+   ImageData — a 1080p ImageData is ~8MB uncompressed, the PNG a fraction of that.
+
+   What is NOT stored: the video. Its object URL dies with the page and the File
+   handle cannot be revived, so restoring it is impossible without copying
+   hundreds of MB into IDB on every load. Captures restore fully and export fine;
+   she only needs to re-pick the clip to capture *more* from it. */
+const IDB_NAME = 'adavu-capture';
+const IDB_STORE = 'session';
+let idbPromise = null;
+let saveChain = Promise.resolve();   // serialise writes; no interleaved sessions
+let restoreOffered = false;          // a discarded banner must not come back
+
+function idb(){
+  if(idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject)=>{
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = ()=>{
+      const db = req.result;
+      if(!db.objectStoreNames.contains(IDB_STORE)) db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess = ()=>resolve(req.result);
+    req.onerror = ()=>reject(req.error);
+  });
+  return idbPromise;
+}
+
+function idbPut(key, val){
+  return idb().then(db=>new Promise((resolve, reject)=>{
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(val, key);
+    tx.oncomplete = resolve;
+    tx.onerror = ()=>reject(tx.error);
+  }));
+}
+
+function idbGet(key){
+  return idb().then(db=>new Promise((resolve, reject)=>{
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const r = tx.objectStore(IDB_STORE).get(key);
+    r.onsuccess = ()=>resolve(r.result);
+    r.onerror = ()=>reject(r.error);
+  }));
+}
+
+// A cutout is kept as a PNG Blob on disk; PNG is lossless so alpha survives the
+// round trip exactly, which matters because alpha *is* the hand-edited data.
+async function imageDataToBlob(img){
+  const cv = document.createElement('canvas');
+  cv.width = img.width; cv.height = img.height;
+  cv.getContext('2d').putImageData(img, 0, 0);
+  return canvasToBlob(cv, 'image/png');
+}
+
+async function blobToImageData(blob, w, h){
+  const url = URL.createObjectURL(blob);
+  try{
+    const img = await loadImage(url);
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext('2d', { willReadFrequently:true });
+    ctx.drawImage(img, 0, 0);
+    return ctx.getImageData(0, 0, w, h);
+  } finally { URL.revokeObjectURL(url); }
+}
+
+// Called after anything that changes the shot set or a cutout. Writes are queued
+// rather than concurrent, and a full snapshot is written each time: sessions are
+// tens of shots, so simplicity beats a diffing scheme here.
+function saveSession(){
+  saveChain = saveChain.then(async ()=>{
+    try{
+      if(!State.shots.length){ await idbPut('current', null); return; }
+      const shots = [];
+      for(const s of State.shots){
+        // A shot mid-refine has no cutout yet; persist what exists so the JPEG
+        // is never lost, and let the restore re-queue the AI pass.
+        shots.push({
+          id: s.id, key: s.key, sent: s.sent, videoName: s.videoName, tag: s.tag, bani: s.bani, movement: s.movement,
+          width: s.width, height: s.height, videoTime: s.videoTime,
+          state: s.state === 'ready' ? 'ready' : 'queued',
+          jpeg: await (await fetch(s.jpegUrl)).blob(),
+          cutout:   s.cutout   ? await imageDataToBlob(s.cutout)   : null,
+          baseline: s.baseline ? await imageDataToBlob(s.baseline) : null,
+        });
+      }
+      await idbPut('current', {
+        savedAt: Date.now(), videoName: State.videoName, seq, shots
+      });
+    }catch(err){
+      // Never let a storage failure break capturing — quota is the likely cause.
+      console.warn('Could not save session:', err);
+      setStatus('Could not save progress to this browser — export before closing.', 'err');
+    }
+  });
+  return saveChain;
+}
+
+async function clearSession(){
+  try{ await idbPut('current', null); }catch{}
+}
+
+/* Offer, rather than auto-load: a silently repopulated shelf after an accidental
+   Back press leaves her unable to tell old shots from new. */
+async function offerRestore(){
+  let saved;
+  try{ saved = await idbGet('current'); }catch{ return; }
+  if(!saved?.shots?.length || restoreOffered) return;
+  restoreOffered = true;
+
+  const when = new Date(saved.savedAt);
+  const n = saved.shots.length;
+  el('restoreInfo').textContent =
+    `${n} capture${n===1?'':'s'} from ${when.toLocaleDateString()} ${when.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'})}`
+    + (saved.videoName ? ` — ${saved.videoName}` : '');
+  el('restoreBar').classList.remove('hidden');
+
+  el('btnRestore').onclick = async ()=>{
+    el('btnRestore').disabled = el('btnDiscard').disabled = true;
+    try{
+      await restoreSession(saved);
+      el('restoreBar').classList.add('hidden');
+    }catch(err){
+      console.error('Restore failed:', err);
+      setStatus('Could not restore that session: ' + err.message, 'err');
+      el('btnRestore').disabled = el('btnDiscard').disabled = false;
+    }
+  };
+  el('btnDiscard').onclick = async ()=>{
+    el('restoreBar').classList.add('hidden');
+    await clearSession();
+  };
+}
+
+async function restoreSession(saved){
+  State.shots = [];
+  for(const r of saved.shots){
+    const shot = {
+      id: r.id, key: r.key, sent: r.sent, videoName: r.videoName, tag: r.tag, bani: r.bani, movement: r.movement,
+      width: r.width, height: r.height, videoTime: r.videoTime,
+      jpegUrl: URL.createObjectURL(r.jpeg),
+      cutout: null, baseline: null, cutoutUrl: null,
+      state: 'queued', error: null,
+    };
+    if(r.cutout){
+      shot.cutout = await blobToImageData(r.cutout, r.width, r.height);
+      shot.baseline = r.baseline
+        ? await blobToImageData(r.baseline, r.width, r.height)
+        : new ImageData(new Uint8ClampedArray(shot.cutout.data), r.width, r.height);
+      await refreshThumb(shot);
+      shot.state = 'ready';
+    }
+    State.shots.push(shot);
+  }
+  // Keep ids climbing past everything restored, or a new capture could collide
+  // with a restored one and the editor would open the wrong shot.
+  seq = Math.max(saved.seq || 0, ...State.shots.map(s=>s.id), 0);
+  State.videoName = saved.videoName || '';
+
+  // Refill Bani/Movement from the newest restored shot, or her next capture
+  // would be tagged with empty metadata and export under "bani-movement-".
+  const newest = State.shots[0];
+  if(newest){
+    if(newest.bani && !el('fBani').value) el('fBani').value = newest.bani;
+    if(newest.movement && !el('fMovement').value) el('fMovement').value = newest.movement;
+    updateNamePreview();
+  }
+
+  // Always explain the missing video, named when we know it: the shelf is full
+  // but the player is empty, which otherwise looks like a bug.
+  if(!video.src){
+    const which = saved.videoName
+      ? `Re-select <strong>${escapeHtml(saved.videoName)}</strong> above`
+      : 'Re-select your video above';
+    el('noVideoMsg').innerHTML =
+      `Captures restored. ${which} to capture more from it — the browser cannot `
+      + `reopen a file on its own. Exporting what you have works without it.`;
+    el('noVideoMsg').classList.remove('hidden');
+  }
+  renderShelf();
+  // Anything that never finished its cutout gets another go now.
+  State.shots.filter(s=>s.state !== 'ready').forEach(queueRefine);
+  setStatus(`Restored ${State.shots.length} capture${State.shots.length===1?'':'s'}.`, 'ok');
+}
+
+/* ---------- helpers ---------- */
+function fmtTime(t){
+  if(t==null || isNaN(t)) return '--';
+  const m = Math.floor(t/60);
+  const s = (t%60).toFixed(2).padStart(5,'0');
+  return String(m).padStart(2,'0')+':'+s;
+}
+function setStatus(msg, kind, id){
+  const e = el(id || 'status');
+  e.textContent = msg || '';
+  e.className = 'status' + (kind ? ' '+kind : '');
+  if(msg && kind === 'ok'){
+    setTimeout(()=>{ if(e.textContent === msg){ e.textContent=''; e.className='status'; } }, 3500);
+  }
+}
+
+/* ---------- vocabulary (free text + remembered suggestions) ---------- */
+function loadVocab(){
+  try{ return JSON.parse(localStorage.getItem(LS_KEY)) || { bani:[], movement:[] }; }
+  catch{ return { bani:[], movement:[] }; }
+}
+function rememberVocab(field, value){
+  const v = (value||'').trim();
+  if(!v) return;
+  const vocab = loadVocab();
+  const list = vocab[field] || (vocab[field] = []);
+  // Case-insensitive dedupe: keep the first spelling she used.
+  if(!list.some(x=>x.toLowerCase() === v.toLowerCase())){
+    list.push(v);
+    list.sort((a,b)=>a.localeCompare(b));
+    try{ localStorage.setItem(LS_KEY, JSON.stringify(vocab)); }catch{}
+    renderVocab();
+  }
+}
+function renderVocab(){
+  const vocab = loadVocab();
+  for(const [field, listId] of [['bani','dlBani'], ['movement','dlMovement']]){
+    el(listId).innerHTML = (vocab[field]||[]).map(v=>`<option value="${escapeHtml(v)}">`).join('');
+  }
+}
+
+/* ---------- filenames ---------- */
+function dupeIds(shots){
+  const counts = new Map();
+  for(const s of shots) counts.set(baseName(s), (counts.get(baseName(s))||0)+1);
+  return new Set(shots.filter(s=>counts.get(baseName(s)) > 1).map(s=>s.id));
+}
+function updateNamePreview(){
+  const b = slugify(el('fBani').value) || 'bani';
+  const m = slugify(el('fMovement').value) || 'movement';
+  el('namePreview').textContent = `${b}-${m}-tag.png`;
+}
+
+/* ---------- video loading ---------- */
+const video = el('video');
+function openVideoFile(file){
+  if(!file) return;
+  if(!file.type.startsWith('video/') && !/\.(mp4|mov|webm|m4v|avi|mkv)$/i.test(file.name)){
+    setStatus('That does not look like a video file.', 'err');
+    return;
+  }
+  if(video.src) URL.revokeObjectURL(video.src);
+  video.src = URL.createObjectURL(file);
+  State.videoName = file.name;
+  el('videoName').textContent = file.name;
+  el('noVideoMsg').classList.add('hidden');
+  setStatus('');
+  // Warm the refine engine now so her first capture isn't the slow one.
+  loadImgly().catch(()=>{});
+}
+el('videoInput').addEventListener('change', e=>openVideoFile(e.target.files?.[0]));
+const loader = el('loader');
+['dragenter','dragover'].forEach(ev=>loader.addEventListener(ev, e=>{ e.preventDefault(); loader.classList.add('drop-target'); }));
+['dragleave','drop'].forEach(ev=>loader.addEventListener(ev, e=>{ e.preventDefault(); loader.classList.remove('drop-target'); }));
+loader.addEventListener('drop', e=>{
+  e.preventDefault();
+  const f = e.dataTransfer.files?.[0];
+  if(f) openVideoFile(f);
+});
+
+/* ---------- player ---------- */
+el('btnPlayPause').addEventListener('click', ()=>{
+  if(!video.src) return;
+  if(video.paused){
+    if(video.duration && video.currentTime >= video.duration - 0.05) video.currentTime = 0;
+    video.play();
+  } else video.pause();
+});
+video.addEventListener('play', ()=>{ el('btnPlayPause').textContent = '⏸'; });
+video.addEventListener('pause', ()=>{ el('btnPlayPause').textContent = '▶'; });
+el('btnStepBack').addEventListener('click', ()=>{ video.pause(); video.currentTime = Math.max(0, video.currentTime - 1/30); });
+el('btnStepFwd').addEventListener('click', ()=>{ video.pause(); video.currentTime = Math.min(video.duration||Infinity, video.currentTime + 1/30); });
+el('btnRestart').addEventListener('click', ()=>{ if(video.src){ video.currentTime = 0; video.play(); } });
+el('speedSelect').addEventListener('change', e=>{ video.playbackRate = parseFloat(e.target.value); });
+const scrubber = el('scrubber');
+scrubber.addEventListener('input', ()=>{
+  if(!video.duration) return;
+  scrubbing = true;
+  video.currentTime = (scrubber.value/1000)*video.duration;
+});
+scrubber.addEventListener('change', ()=>{ scrubbing = false; });
+video.addEventListener('timeupdate', ()=>{
+  el('timeReadout').textContent = fmtTime(video.currentTime);
+  if(!scrubbing && video.duration) scrubber.value = Math.round((video.currentTime/video.duration)*1000);
+});
+
+const modalOpen = () => !el('tagModal').classList.contains('hidden') || !el('editModal').classList.contains('hidden');
+document.addEventListener('keydown', e=>{
+  if(modalOpen()) return; // modals own their keys
+  const tag = (document.activeElement?.tagName||'').toLowerCase();
+  if(tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if(e.code === 'Space'){ e.preventDefault(); el('btnPlayPause').click(); }
+  else if(e.code === 'ArrowLeft'){ e.preventDefault(); el('btnStepBack').click(); }
+  else if(e.code === 'ArrowRight'){ e.preventDefault(); el('btnStepFwd').click(); }
+  else if(e.code === 'KeyC'){ e.preventDefault(); beginCapture(); }
+});
+
+/* ---------- capture -> tag ---------- */
+let pendingFrame = null;
+
+function beginCapture(){
+  if(!video.src || !video.videoWidth){
+    setStatus('Load a video first.', 'err');
+    return;
+  }
+  video.pause();
+  const cv = document.createElement('canvas');
+  cv.width = video.videoWidth;
+  cv.height = video.videoHeight;
+  cv.getContext('2d').drawImage(video, 0, 0, cv.width, cv.height);
+  pendingFrame = { dataUrl: cv.toDataURL('image/jpeg', 0.95), width: cv.width, height: cv.height, videoTime: video.currentTime };
+
+  el('tagPreview').src = pendingFrame.dataUrl;
+  el('fTag').value = '';
+  setStatus('', '', 'tagWarn');
+  el('tagModal').classList.remove('hidden');
+  setTimeout(()=>el('fTag').focus(), 50);
+}
+el('btnCapture').addEventListener('click', beginCapture);
+
+function closeTagModal(){
+  el('tagModal').classList.add('hidden');
+  pendingFrame = null;
+}
+el('btnTagCancel').addEventListener('click', closeTagModal);
+
+function commitTag(){
+  if(!pendingFrame) return;
+  const tag = el('fTag').value.trim();
+  if(!tag){
+    setStatus('Give it a tag so you can find it later.', 'err', 'tagWarn');
+    el('fTag').focus();
+    return;
+  }
+  const bani = el('fBani').value.trim();
+  const movement = el('fMovement').value.trim();
+  rememberVocab('bani', bani);
+  rememberVocab('movement', movement);
+
+  const shot = {
+    id: ++seq,
+    key: crypto.randomUUID(),  // lets the server spot a retried upload
+    sent: false, videoName: State.videoName,
+    jpegUrl: pendingFrame.dataUrl,
+    width: pendingFrame.width,
+    height: pendingFrame.height,
+    videoTime: pendingFrame.videoTime,
+    bani, movement, tag,
+    state: 'queued',          // queued | working | ready | error
+    cutout: null,             // ImageData of the current (possibly hand-edited) cutout
+    cutoutUrl: null,          // object URL for the thumbnail
+    error: null,
+  };
+  State.shots.unshift(shot);
+  closeTagModal();
+  renderShelf();
+  saveSession(); // persist the JPEG immediately, before the AI pass even starts
+  queueRefine(shot);
+  setStatus(`Captured ${escapeHtml(tag)} — cutting out in the background.`, 'ok');
+}
+el('btnTagOk').addEventListener('click', commitTag);
+el('fTag').addEventListener('keydown', e=>{
+  if(e.code === 'Enter'){ e.preventDefault(); commitTag(); }
+  if(e.code === 'Escape'){ e.preventDefault(); closeTagModal(); }
+});
+
+/* ---------- background refine ---------- */
+function loadImgly(){
+  if(imglyPromise) return imglyPromise;
+  imglyPromise = (async ()=>{
+    const mod = await import(/* @vite-ignore */ `https://esm.sh/@imgly/background-removal@${IMGLY_VERSION}`);
+    const fn = mod.removeBackground || mod.default?.default || mod.default;
+    if(typeof fn !== 'function') throw new Error('Could not find removeBackground in the module.');
+    return fn;
+  })().catch(err=>{ imglyPromise = null; throw err; }); // let a later capture retry
+  return imglyPromise;
+}
+
+// One inference at a time: concurrent runs thrash the GPU and starve the UI
+// while she is still capturing.
+function queueRefine(shot){
+  refineQueue = refineQueue.then(()=>runRefine(shot)).catch(()=>{});
+  return refineQueue;
+}
+
+/* @imgly returns a soft matte: the model emits fractional alpha across the whole
+   subject, not just at its rim, so the dancer comes back visibly washed out
+   rather than solid. Push everything the model was reasonably confident about to
+   fully opaque, and keep only a narrow ramp near the edge so the outline stays
+   smooth instead of turning jagged.
+
+   Two thresholds, on the model's alpha:
+     >= SOLID  -> 255 (inside the subject)
+     <= CLEAR  ->   0 (background; kills the faint haze in "empty" areas)
+     between   -> stretched across 0..255 as the anti-aliased rim
+
+   SOLID_AT is deliberately near the middle of the range, not up at ~200: the
+   washed-out interior this fixes comes back around alpha 170, so a high
+   threshold leaves the whole subject on the rim ramp and it stays translucent
+   (measured: interior 212 instead of 255). Anything the model scored as more
+   subject than background is treated as interior; only genuinely faint pixels
+   get the ramp, which is where real anti-aliasing lives anyway.
+
+   The returned RGB reads as premultiplied against transparent black, so a pixel
+   whose alpha we raise would darken if we kept its colour. Colour is taken from
+   the original JPEG instead — the same reason stamp()'s restore path copies RGB
+   while raising alpha. */
+const SOLID_AT = 128, CLEAR_AT = 24;
+
+async function solidifyCutout(cut, shot){
+  // The original is needed for un-premultiplied colour; it is already decoded
+  // and cached for the editor, but a background refine runs before that.
+  const src = await loadImage(shot.jpegUrl);
+  const ocv = document.createElement('canvas');
+  ocv.width = cut.width; ocv.height = cut.height;
+  const octx = ocv.getContext('2d', { willReadFrequently: true });
+  octx.drawImage(src, 0, 0, cut.width, cut.height);
+  const orig = octx.getImageData(0, 0, cut.width, cut.height).data;
+
+  const d = cut.data;
+  const span = SOLID_AT - CLEAR_AT;
+  for(let i = 0; i < d.length; i += 4){
+    const a = d[i+3];
+    if(a === 0) continue;              // already background, nothing to do
+    let na;
+    if(a >= SOLID_AT)      na = 255;
+    else if(a <= CLEAR_AT) na = 0;
+    else                   na = Math.round(((a - CLEAR_AT) / span) * 255);
+    if(na === 0){ d[i+3] = 0; continue; }
+    // True colour, so raising alpha brightens correctly instead of revealing
+    // the premultiplied (darkened) value.
+    d[i]   = orig[i];
+    d[i+1] = orig[i+1];
+    d[i+2] = orig[i+2];
+    d[i+3] = na;
+  }
+}
+
+async function runRefine(shot){
+  if(!State.shots.includes(shot)) return; // deleted while queued
+  shot.state = 'working';
+  shot.error = null;
+  renderShelf();
+  try{
+    const removeBackground = await loadImgly();
+    const blob = await removeBackground(shot.jpegUrl, { publicPath: IMGLY_PUBLIC_PATH });
+    const img = await loadImage(URL.createObjectURL(blob));
+    const cv = document.createElement('canvas');
+    cv.width = shot.width; cv.height = shot.height;
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    URL.revokeObjectURL(img.src);
+    const cut = ctx.getImageData(0, 0, cv.width, cv.height);
+    await solidifyCutout(cut, shot);
+    shot.cutout = cut;
+    shot.baseline = new ImageData(new Uint8ClampedArray(shot.cutout.data), cv.width, cv.height); // for Reset
+    await refreshThumb(shot);
+    shot.state = 'ready';
+  }catch(err){
+    console.error('Refine failed for', shot.tag, err);
+    console.error('  publicPath:', IMGLY_PUBLIC_PATH, '| origin:', location.origin, '| crossOriginIsolated:', crossOriginIsolated);
+    shot.state = 'error';
+    shot.error = err.message;
+  }
+  renderShelf();
+  saveSession(); // the finished cutout is the expensive part — don't lose it
+}
+
+async function refreshThumb(shot){
+  const cv = document.createElement('canvas');
+  cv.width = shot.width; cv.height = shot.height;
+  cv.getContext('2d').putImageData(shot.cutout, 0, 0);
+  const blob = await canvasToBlob(cv, 'image/png');
+  if(shot.cutoutUrl) URL.revokeObjectURL(shot.cutoutUrl);
+  shot.cutoutUrl = URL.createObjectURL(blob);
+}
+
+/* ---------- shelf ---------- */
+function renderShelf(){
+  const shelf = el('shelf');
+  const n = State.shots.length;
+  el('shelfCount').textContent = n ? `(${n})` : '';
+  const ready = State.shots.some(s=>s.state === 'ready');
+  el('btnExportPng').disabled = !ready;
+  updateScaleReadout(); // px readout is unknown until the first capture lands
+  el('btnExportJpg').disabled = !n;
+  el('btnSend').disabled = sending || !sendable().length;
+  el('btnSend').textContent = sendable().length ? `Send ${sendable().length} for cleaning` : 'Send for cleaning';
+  el('btnClearSent').classList.toggle('hidden', sending || !State.shots.some(s=>s.sent));
+
+  if(n === 0){
+    shelf.innerHTML = '<p class="empty">Captured poses appear here. They stay in this browser until you send them for cleaning.</p>';
+    return;
+  }
+  const dupes = dupeIds(State.shots);
+  const label = { queued:'Queued…', working:'Cutting out…', error:'AI failed — click to fix by hand' };
+  shelf.innerHTML = `<div class="grid">` + State.shots.map(s=>`
+    <div class="card${dupes.has(s.id) ? ' dupe' : ''}">
+      <div class="shot" data-open="${s.id}" title="Click to refine by hand">
+        <img src="${s.cutoutUrl || s.jpegUrl}" alt="capture ${escapeHtml(s.tag)}">
+        <span class="badge">${escapeHtml(s.tag)}</span>
+        ${s.sent ? '<span class="sentmark">Sent ✓</span>' : ''}
+        ${s.state !== 'ready' ? `<div class="spin">${escapeHtml(label[s.state] || '')}</div>` : ''}
+      </div>
+      <div class="foot">
+        <span class="cap" title="${escapeHtml(baseName(s))}">${escapeHtml(fmtTime(s.videoTime))}${dupes.has(s.id) ? ' ⚠' : ''}</span>
+        <button class="danger" data-del="${s.id}" title="Delete this capture">✕</button>
+      </div>
+    </div>
+  `).join('') + `</div>`;
+
+  shelf.querySelectorAll('[data-open]').forEach(n=>n.addEventListener('click', ()=>openShot(Number(n.dataset.open))));
+  shelf.querySelectorAll('[data-del]').forEach(b=>b.addEventListener('click', e=>{ e.stopPropagation(); deleteShot(Number(b.dataset.del)); }));
+}
+
+function deleteShot(id){
+  const i = State.shots.findIndex(s=>s.id === id);
+  if(i < 0) return;
+  const s = State.shots[i];
+  if(sending){ setStatus('Wait for sending to finish.', 'err', 'exportStatus'); return; }
+  if(!confirm(`Delete capture "${s.tag}"?` + (s.sent ? ' The copy already sent stays in Review.' : ''))) return;
+  if(s.cutoutUrl) URL.revokeObjectURL(s.cutoutUrl);
+  State.shots.splice(i, 1);
+  renderShelf();
+  saveSession(); // a deletion must stick, or it reappears on the next restore
+}
+
+function openShot(id){
+  const shot = State.shots.find(s=>s.id === id);
+  if(!shot) return;
+  if(shot.sent || sending){
+    setStatus(sending ? 'Wait for sending to finish.' : 'That one has been sent. You can refine it on the Review page.', 'err', 'exportStatus');
+    return;
+  }
+  if(shot.state === 'working' || shot.state === 'queued'){
+    setStatus('That one is still being cut out — give it a moment.', 'err');
+    return;
+  }
+  openEditor(shot, {
+    onChange: async s=>{ await refreshThumb(s); renderShelf(); saveSession(); },
+    onRerun: queueRefine,
+  });
+}
+
+/* ---------- send for cleaning ---------- */
+let sending = false;
+// A failed AI cutout becomes sendable once she has opened and fixed it by hand.
+function sendable(){
+  return State.shots.filter(s=>!s.sent && s.cutout && (s.state === 'ready' || s.state === 'error'));
+}
+async function sendAll(){
+  const list = sendable().reverse(); // oldest first, so helpers get them in order
+  if(sending || !list.length) return;
+  sending = true;
+  let n = 0;
+  try{
+    for(const shot of list){
+      setStatus(`Sending ${n + 1} of ${list.length}…`, '', 'exportStatus');
+      renderShelf();
+      const fd = new FormData();
+      fd.append('client_key', shot.key);
+      fd.append('tag', shot.tag);
+      fd.append('bani', shot.bani);
+      fd.append('movement', shot.movement);
+      fd.append('video_name', shot.videoName || '');
+      fd.append('video_time', shot.videoTime);
+      fd.append('original', await (await fetch(shot.jpegUrl)).blob(), 'original.jpg');
+      fd.append('mask', await maskBlob(shot.cutout), 'mask.png');
+      await api('/api/poses', { method:'POST', body: fd });
+      shot.sent = true;
+      n++;
+      saveSession();
+    }
+    setStatus(`Sent ${n} for cleaning.`, 'ok', 'exportStatus');
+  }catch(err){
+    setStatus(`Sent ${n} of ${list.length}. ${err.message}`, 'err', 'exportStatus');
+  }finally{
+    sending = false;
+    renderShelf();
+  }
+}
+el('btnSend').addEventListener('click', sendAll);
+el('btnClearSent').addEventListener('click', ()=>{
+  State.shots.filter(s=>s.sent && s.cutoutUrl).forEach(s=>URL.revokeObjectURL(s.cutoutUrl));
+  State.shots = State.shots.filter(s=>!s.sent);
+  renderShelf();
+  saveSession();
+});
+
+/* ---------- export ---------- */
+// Export scale, as a fraction. Read at export time so changing the slider
+// mid-session has no effect on anything already captured.
+function exportScale(){
+  return Math.min(1, Math.max(0.1, Number(el('fScale').value) / 100));
+}
+
+// Output dimensions at the current scale, floored to at least 1px so a tiny
+// capture at 10% can't collapse to a zero-sized canvas.
+function scaledSize(shot, k){
+  return {
+    w: Math.max(1, Math.round(shot.width  * k)),
+    h: Math.max(1, Math.round(shot.height * k))
+  };
+}
+
+async function shotToBlob(shot, kind, k = 1){
+  const { w, h } = scaledSize(shot, k);
+  const cv = document.createElement('canvas');
+  cv.width = w; cv.height = h;
+  const ctx = cv.getContext('2d');
+  if(kind === 'png'){
+    if(w === shot.width && h === shot.height){
+      ctx.putImageData(shot.cutout, 0, 0);
+    } else {
+      // putImageData ignores the canvas size and never resamples, so the cutout
+      // has to become a drawable image before it can be scaled. Alpha survives
+      // because both canvases are RGBA.
+      const full = document.createElement('canvas');
+      full.width = shot.width; full.height = shot.height;
+      full.getContext('2d').putImageData(shot.cutout, 0, 0);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(full, 0, 0, w, h);
+    }
+    return canvasToBlob(cv, 'image/png');
+  }
+  const img = await loadImage(shot.jpegUrl);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvasToBlob(cv, 'image/jpeg', 0.95);
+}
+
+async function exportAll(kind){
+  const shots = kind === 'png' ? State.shots.filter(s=>s.cutout) : State.shots.slice();
+  if(!shots.length){ setStatus('Nothing ready to export yet.', 'err', 'exportStatus'); return; }
+
+  const skipped = kind === 'png' ? State.shots.length - shots.length : 0;
+  el('btnExportPng').disabled = true;
+  el('btnExportJpg').disabled = true;
+  try{
+    setStatus('Bundling…', 'ok', 'exportStatus');
+    const JSZip = await loadJSZip();
+    const zip = new JSZip();
+    const names = resolveNames(shots, kind);
+    // Scale does not enter the filename: re-exporting a session at a different
+    // size must still overwrite cleanly rather than accumulate variants.
+    const k = exportScale();
+    for(const shot of shots){
+      zip.file(names.get(shot.id), await shotToBlob(shot, kind, k));
+    }
+    const stamp = new Date().toISOString().slice(0,10);
+    const blob = await zip.generateAsync({ type:'blob' }, meta=>{
+      setStatus(`Bundling… ${Math.round(meta.percent)}%`, 'ok', 'exportStatus');
+    });
+    downloadBlob(blob, `adavu-captures-${stamp}.zip`);
+    const at = k < 1 ? ` at ${Math.round(k*100)}%` : '';
+    setStatus(`Exported ${shots.length} ${kind.toUpperCase()}${shots.length===1?'':'s'}${at}${skipped ? ` (${skipped} skipped, no cutout yet)` : ''}`, 'ok', 'exportStatus');
+  }catch(err){
+    console.error('Export failed:', err);
+    setStatus('Export failed: ' + err.message, 'err', 'exportStatus');
+  }finally{
+    renderShelf();
+  }
+}
+// Show the resulting pixel size, not just the percentage — "50%" means little
+// without knowing the capture resolution. Sampled from the first shot; all
+// captures in a session come from the same video, so they share dimensions.
+function updateScaleReadout(){
+  const pct = Number(el('fScale').value);
+  const shot = State.shots[0];
+  let txt = pct + '%';
+  if(shot){
+    const { w, h } = scaledSize(shot, pct / 100);
+    txt += ` · ${w}×${h}`;
+  }
+  el('fScaleVal').textContent = txt;
+}
+el('fScale').addEventListener('input', updateScaleReadout);
+
+el('btnExportPng').addEventListener('click', ()=>exportAll('png'));
+el('btnExportJpg').addEventListener('click', ()=>exportAll('jpg'));
+
+/* ---------- init ---------- */
+['fBani','fMovement'].forEach(id=>el(id).addEventListener('input', ()=>{ updateNamePreview(); renderShelf(); }));
+window.addEventListener('beforeunload', e=>{
+  // Belt and braces: the session is saved to IndexedDB, so leaving no longer
+  // loses work — but nothing is on disk until she exports, so still ask.
+  // This prompt is unreliable for Back navigations (browsers suppress it),
+  // which is exactly why the IDB save above exists rather than instead of it.
+  if(sending || State.shots.some(s=>!s.sent)){ e.preventDefault(); e.returnValue = ''; }
+});
+
+/* A Back press often restores the page from the bfcache: the document is
+   resurrected with State intact and module code does NOT re-run, so neither the
+   initial offerRestore() nor a fresh render happens. Re-render, and offer a
+   restore only if the live session is actually empty — if State survived, her
+   work is already on screen and a banner would be noise. */
+window.addEventListener('pageshow', e=>{
+  if(!e.persisted) return;
+  renderShelf();
+  if(!State.shots.length){ restoreOffered = false; offerRestore(); }
+});
+
+initPage();
+renderVocab();
+updateNamePreview();
+renderShelf();
+offerRestore(); // async; the banner appears once IDB answers
+</script>
+</body>
+</html>

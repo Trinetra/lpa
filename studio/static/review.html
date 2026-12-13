@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Adavu Studio — Review</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div>
+      <h1>Review</h1>
+      <p class="tagline">Every image at every stage: refine, approve, send back, export, or clean one yourself</p>
+    </div>
+    <nav class="pages"></nav>
+  </header>
+
+  <div class="tabs" id="tabs">
+    <button class="toggle" data-tab="review">To review</button>
+    <button class="toggle" data-tab="approved">Approved</button>
+    <button class="toggle" data-tab="cleaning">Being cleaned</button>
+    <button class="toggle" data-tab="waiting">Waiting</button>
+    <button class="toggle" data-tab="all">All</button>
+    <button id="btnRefresh">Refresh</button>
+    <input type="search" id="search" placeholder="Filter by label" aria-label="Filter by label">
+  </div>
+  <div class="tabs">
+    <span class="status" id="status" role="status"></span>
+    <span style="margin-left:auto;"></span>
+    <label class="scale-ctl">Size
+      <input type="range" id="scale" min="10" max="100" step="5" value="100"><span id="scaleVal">100%</span>
+    </label>
+    <button id="btnExport" class="primary">Export</button>
+  </div>
+  <div id="list"></div>
+</div>
+
+<dialog id="labelDlg"><form method="dialog">
+  <h2>Edit label</h2>
+  <label>Bani <input id="lBani" maxlength="120"></label>
+  <label>Movement <input id="lMovement" maxlength="120"></label>
+  <label>Tag <input id="lTag" maxlength="80" required></label>
+  <div class="actions"><button value="" formnovalidate>Cancel</button><button class="primary" value="ok">Save</button></div>
+</form></dialog>
+
+<dialog id="histDlg"><form method="dialog">
+  <h2>History</h2>
+  <table class="list"><tbody id="histRows"></tbody></table>
+  <div class="actions"><button value="">Close</button></div>
+</form></dialog>
+
+<script type="module">
+import { el, api, baseName, escapeHtml, resolveNames, loadJSZip, downloadBlob, canvasToBlob,
+         composeCutout, initPage } from '/static/common.js';
+import { editPose, act } from '/static/pose.js';
+
+let poses = [], tab = 'review', exporting = false, me = null;
+const EMPTY = { review:'Nothing to review yet.', approved:'Nothing approved yet.',
+                cleaning:'Nobody is cleaning an image right now.', waiting:'No images are waiting for cleaning.',
+                all:'No images yet.' };
+const STATUS = { waiting:'Waiting', cleaning:'Being cleaned', review:'To review', approved:'Approved' };
+
+function status(msg, kind){ el('status').textContent = msg; el('status').className = 'status ' + (kind || ''); }
+async function tried(fn){ try{ await fn(); }catch(err){ status(err.message, 'err'); } }
+const find = id=>poses.find(p=>p.id === Number(id));
+
+function shown(){
+  const q = el('search').value.trim().toLowerCase();
+  return poses.filter(p=>(tab === 'all' || p.status === tab) && `${p.bani} ${p.movement} ${p.tag} ${baseName(p)}`.toLowerCase().includes(q));
+}
+
+async function refresh(){ poses = await api('/api/poses'); render(); }
+
+const mine = p=>p.status === 'cleaning' && p.assigned_to === me.id;
+function buttons(p){
+  if(p.status === 'review') return [['edit','Refine'], ['approve','Approve','primary'], ['sendback','Send back']];
+  if(p.status === 'approved') return [['edit','Refine'], ['unapprove','Unapprove'], ['sendback','Send back']];
+  if(p.status === 'waiting') return [['clean','Clean it myself','primary'], ['skip','Skip cleaning']];
+  return mine(p) ? [['clean','Continue','primary'], ['giveback','Give back']] : [['takeover','Take over']];
+}
+// What a click on the picture does.
+const OPEN = p=>p.status === 'review' || p.status === 'approved' ? ['edit', 'Refine']
+  : p.status === 'waiting' || mine(p) ? ['clean', 'Clean it myself'] : null;
+const OPENERS = ['edit', 'clean', 'takeover'];
+const COMMON = [['label','Label'], ['history','History'], ['delete','Delete','danger']];
+
+function who(p){
+  if(mine(p)) return 'with you';
+  if(p.status === 'cleaning') return `with ${p.assigned_name}`;
+  return p.cleaned_name ? `cleaned by ${p.cleaned_name}` : 'not cleaned yet';
+}
+
+function render(){
+  document.querySelectorAll('[data-tab]').forEach(b=>{
+    b.classList.toggle('on', b.dataset.tab === tab);
+    b.textContent = b.textContent.replace(/ \(\d+\)$/, '') + ` (${(b.dataset.tab === 'all' ? poses : poses.filter(p=>p.status === b.dataset.tab)).length})`;
+  });
+  const list = shown(), canExport = tab === 'review' || tab === 'approved';
+  el('btnExport').disabled = exporting || !canExport || !list.length;
+  if(!exporting) el('btnExport').textContent = canExport && list.length ? `Export these ${list.length} (ZIP)` : 'Export';
+  el('list').innerHTML = list.length ? '<div class="grid roomy">' + list.map(p=>{ const o = OPEN(p); return `
+    <div class="card">
+      <div class="shot" ${o ? `data-do="${o[0]}" data-id="${p.id}" title="${o[1]}"` : 'style="cursor:default"'}>
+        <img src="/api/poses/${p.id}/thumb.img?v=${p.rev}" alt="" loading="lazy">
+        <span class="badge">${escapeHtml(p.tag)}</span>
+      </div>
+      <div class="foot"><span class="cap" title="${escapeHtml(baseName(p))}">${escapeHtml(baseName(p))}</span></div>
+      <div class="foot"><span class="cap">${tab === 'all' ? STATUS[p.status] + ' · ' : ''}${escapeHtml(who(p))}</span></div>
+      ${p.note && p.status !== 'review' && p.status !== 'approved' ? `<p class="note" style="margin:.4rem;">${escapeHtml(p.note)}</p>` : ''}
+      <div class="tools">${[...buttons(p), ...COMMON].map(([a, t, c])=>
+        `<button data-do="${a}" data-id="${p.id}" class="${c || ''}">${t}</button>`).join('')}</div>
+    </div>`; }).join('') + '</div>' : `<p class="empty">${el('search').value ? 'Nothing matches that filter.' : EMPTY[tab]}</p>`;
+}
+
+// Returns false when she cancels, which keeps the editor open.
+async function sendBack(p){
+  const note = prompt('What should be fixed? (optional)', '');
+  if(note === null) return false;
+  await act(p, 'sendback', note);
+}
+
+// She cleans an image herself, like a helper: claim it, then Done sends it on.
+async function clean(p){
+  if(!mine(p)) p = await act(p, 'take');
+  await editPose(p.id, {
+    onClose: ()=>tried(refresh),
+    actions: [
+      { label: 'Give back', run: async x=>{
+        if(!confirm('Give this image back so a helper can clean it? Your work so far is kept.')) return false;
+        await act(x, 'giveback');
+      } },
+      { label: 'Done, to review', run: x=>act(x, 'done') },
+      { label: 'Done, approve', primary: true, run: async x=>act(await act(x, 'done'), 'approve') },
+    ],
+  });
+}
+
+const DO = {
+  clean,
+  takeover: p=>{
+    if(!confirm(`${p.assigned_name} is cleaning this image. Take it over?\nTheir work so far is kept, but they won't be able to save more changes to it.`)) return false;
+    return clean(p);
+  },
+  giveback: p=>{
+    if(!confirm('Give this image back so a helper can clean it? Your work so far is kept.')) return false;
+    return act(p, 'giveback');
+  },
+  edit: p=>editPose(p.id, {
+    onClose: ()=>tried(refresh),
+    actions: [
+      { label: 'Send back', run: sendBack },
+      ...(p.status === 'review' ? [{ label: 'Approve', primary: true, run: x=>act(x, 'approve') }] : []),
+    ],
+  }),
+  approve: p=>act(p, 'approve'),
+  unapprove: p=>act(p, 'unapprove'),
+  skip: p=>act(p, 'skip'),
+  sendback: sendBack,
+  delete: async p=>{
+    if(!confirm(`Delete “${baseName(p)}” for everyone?`)) return false;
+    await act(p, 'delete');
+  },
+  label: p=>{
+    for(const f of ['Bani','Movement','Tag']) el('l' + f).value = p[f.toLowerCase()];
+    el('labelDlg').returnValue = '';
+    el('labelDlg').onclose = ()=>tried(async ()=>{
+      if(el('labelDlg').returnValue !== 'ok') return;
+      await api(`/api/poses/${p.id}`, { method:'PATCH', json:{ bani: el('lBani').value, movement: el('lMovement').value, tag: el('lTag').value } });
+      await refresh();
+    });
+    el('labelDlg').showModal();
+    return false;
+  },
+  history: async p=>{
+    const vs = await api(`/api/poses/${p.id}/versions`);
+    const KIND = { ai:'AI cutout', clean:'Cleaned', expert:'Refined' };
+    const can = p.status === 'review' || p.status === 'approved';
+    el('histRows').innerHTML = vs.map((v, i)=>`<tr>
+      <td>${KIND[v.kind]}${v.kind !== 'ai' && v.name ? ' by ' + escapeHtml(v.name) : ''}</td>
+      <td class="muted">${new Date(v.created * 1000).toLocaleString([], { dateStyle:'medium', timeStyle:'short' })}</td>
+      <td>${i === 0 ? 'current' : can ? `<button type="button" data-v="${v.id}">Restore</button>` : ''}</td></tr>`).join('');
+    el('histRows').querySelectorAll('[data-v]').forEach(b=>b.onclick = ()=>tried(async ()=>{
+      el('histDlg').close();
+      await api(`/api/poses/${p.id}/versions/${b.dataset.v}/restore`, { method:'POST', json:{ rev: p.rev } });
+      status('Restored.', 'ok');
+      await refresh();
+    }));
+    el('histDlg').showModal();
+    return false;
+  },
+};
+
+let busy = false;
+el('list').addEventListener('click', e=>{
+  const b = e.target.closest('[data-do]'), p = b && find(b.dataset.id);
+  if(!p || busy) return;
+  busy = true;
+  status('');
+  // On failure reload too: the usual cause is that the list is out of date.
+  tried(async ()=>{
+    let err = null, r;
+    try{ r = await DO[b.dataset.do](p); }catch(x){ err = x; }
+    if(err || (r !== false && !OPENERS.includes(b.dataset.do))) await refresh();
+    if(err) throw err;
+  }).finally(()=>{ busy = false; });
+});
+
+/* ---------- export ---------- */
+async function poseBlob(p, k){
+  const [original, mask] = await Promise.all(['original', 'mask'].map(w=>api(`/api/poses/${p.id}/${w}.img`)));
+  const cut = await composeCutout(original, mask, p.width, p.height);
+  const full = document.createElement('canvas');
+  full.width = p.width; full.height = p.height;
+  full.getContext('2d').putImageData(cut, 0, 0);
+  if(k === 1) return canvasToBlob(full, 'image/png');
+  // putImageData never resamples, so scale with a second canvas.
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(p.width * k)); cv.height = Math.max(1, Math.round(p.height * k));
+  const ctx = cv.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(full, 0, 0, cv.width, cv.height);
+  return canvasToBlob(cv, 'image/png');
+}
+
+el('btnExport').onclick = ()=>tried(async ()=>{
+  const list = shown().reverse(); // resolveNames expects newest first
+  exporting = true;
+  el('btnExport').disabled = true;
+  try{
+    const JSZip = await loadJSZip(), zip = new JSZip(), names = resolveNames(list, 'png');
+    const k = Number(el('scale').value) / 100;
+    for(const [i, p] of list.entries()){
+      status(`Preparing ${i + 1} of ${list.length}…`);
+      zip.file(names.get(p.id), await poseBlob(p, k));
+    }
+    downloadBlob(await zip.generateAsync({ type:'blob' }), `adavu-poses-${new Date().toISOString().slice(0, 10)}.zip`);
+    status(`Exported ${list.length}.`, 'ok');
+  }finally{ exporting = false; render(); }
+});
+
+el('scale').oninput = ()=>{ el('scaleVal').textContent = el('scale').value + '%'; };
+el('search').oninput = render;
+el('btnRefresh').onclick = ()=>tried(refresh);
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick = ()=>{ tab = b.dataset.tab; render(); });
+
+me = await initPage();
+tried(refresh);
+</script>
+</body>
+</html>

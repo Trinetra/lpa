@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Adavu Studio — Sign in</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app" style="max-width:380px;padding-top:12vh;">
+  <h1 style="font-size:1.7rem;margin-bottom:1rem;">Adavu Studio</h1>
+  <form class="loader" id="form">
+    <label>Email <input id="email" type="email" autocomplete="username" required autofocus></label>
+    <label>PIN <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" required></label>
+    <button class="primary big" style="width:100%;">Sign in</button>
+    <p class="status err" id="status" style="margin-top:.7rem;" role="alert"></p>
+  </form>
+</div>
+<script type="module">
+import { el, api } from '/static/common.js';
+el('form').addEventListener('submit', async e=>{
+  e.preventDefault();
+  const b = e.submitter;
+  if(b) b.disabled = true;
+  try{
+    await api('/api/login', { method:'POST', json:{ email: el('email').value, pin: el('pin').value } });
+    location.href = '/';
+  }catch(err){
+    // The "sign in again in another tab" hint makes no sense on this page.
+    el('status').textContent = err.status === 401 ? "That email and PIN don't match." : err.message;
+    if(b) b.disabled = false;
+  }
+});
+</script>
+</body>
+</html>
