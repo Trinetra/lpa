@@ -99,6 +99,7 @@ section { padding: clamp(72px, 12vw, 140px) 16px; max-width: 1180px; margin: 0 a
 .split { display: grid; grid-template-columns: 5fr 6fr; gap: clamp(32px, 6vw, 96px); align-items: center; }
 .split.reverse figure { order: 2; }
 .split figure { margin: 0; }
+.split figure img { height: auto; }
 .prose p { margin: 0 0 1.1em; color: var(--prose); }
 .prose .eyebrow { color: var(--accent); }
 /* About: the text above swaps with the tab chosen below it (site.js). */
@@ -151,7 +152,7 @@ section { padding: clamp(72px, 12vw, 140px) 16px; max-width: 1180px; margin: 0 a
 /* Gallery */
 .gallery { columns: 3 260px; column-gap: 14px; margin-top: 48px; }
 .gallery a { display: block; margin-bottom: 14px; break-inside: avoid; overflow: hidden; }
-.gallery img { width: 100%; transition: transform .6s ease, opacity .3s; }
+.gallery img { width: 100%; height: auto; transition: transform .6s ease, opacity .3s; }
 .gallery a:hover img { transform: scale(1.03); }
 .gallery-count { display: none; }
 /* Phones: a swipeable one-photo-at-a-time slider instead of a tall column of
@@ -268,10 +269,56 @@ footer { text-align: center; color: var(--muted); font-size: .78rem; padding: 32
 .insta-card > a { display: block; padding: 18px; border: 1px solid var(--line); color: var(--accent); text-decoration: none; letter-spacing: .12em; text-transform: uppercase; font-size: .78rem; }
 .insta-card .instagram-media { margin: 0 !important; min-width: 0 !important; width: 100% !important; }
 .insta-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 0; }
-.insta-link { font-size: .74rem; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); text-decoration: none;
+.insta-link, .chip-link { font-size: .74rem; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); text-decoration: none;
   border: 1px solid var(--line); padding: 8px 14px; }
 .insta-link[aria-expanded="true"] { border-color: var(--accent); }
+.chip-link:hover { border-color: var(--accent); }
 .past .insta-panel { max-width: 420px; margin-top: 16px; }
 .upcoming .insta-panel { grid-column: 1 / -1; max-width: 480px; margin-top: 16px; }
 footer .made-with { display: block; margin-top: 10px; font-size: .68rem; letter-spacing: .1em; opacity: .7; }
 footer .made-with .heart { color: var(--muted); }
+
+/* Press: homepage link, the /press page, and "In the press" on past events */
+.press-more { margin: 56px 0 0; }
+.press-list { max-width: 1000px; margin: 0 auto; padding: 32px 16px 64px; }
+.press-filter { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 0 0 40px; }
+.press-filter a { font-size: .74rem; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); text-decoration: none; border: 1px solid var(--line); padding: 8px 14px; }
+.press-filter a span { color: var(--accent); margin-left: 4px; }
+.press-filter a:hover, .press-filter a[aria-current="true"] { color: var(--ink); border-color: var(--accent); }
+.press-year { border-top: 1px solid var(--line); }
+.press-year[hidden] { display: none; }
+.press-year-head { font-size: clamp(1.8rem, 3vw, 2.4rem); color: var(--accent); margin: 0; padding: 32px 0 0; }
+.press-item { padding: 28px 0 36px; }
+.press-item + .press-item { border-top: 1px solid var(--line); }
+.press-item[hidden] { display: none; }
+.press-item .eyebrow { margin-bottom: .6rem; letter-spacing: .22em; }
+.press-item h3 { font-size: clamp(1.35rem, 2.4vw, 1.7rem); margin: 0 0 .3em; }
+.press-item h3 a { text-decoration: none; }
+.press-item h3 a:hover { color: var(--accent); }
+.press-by { color: var(--muted); margin: 0 0 1em; font-size: .95rem; }
+.press-item blockquote { border-left: 2px solid var(--accent); padding-left: 20px; margin: 1.2em 0; }
+.press-item blockquote p { font-size: 1.15rem; color: var(--prose); margin: 0; }
+.press-about { color: var(--muted); font-size: .9rem; margin: 0; }
+.press-about a { color: var(--accent); text-decoration: none; }
+.press-about a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.press-links { display: flex; flex-wrap: wrap; gap: 10px; margin: 20px 0 0; }
+.press-clips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.press-clips a { display: block; }
+.press-clips img { width: 120px; height: 150px; object-fit: cover; object-position: top; border: 1px solid var(--line); }
+.press-clips a:hover img { border-color: var(--accent); }
+.press-pdf { font-size: .74rem; letter-spacing: .14em; text-transform: uppercase; color: var(--accent); text-decoration: none; border: 1px solid var(--line); padding: 8px 14px; }
+@media (min-width: 760px) {
+  .press-year { display: grid; grid-template-columns: 140px minmax(0, 1fr); column-gap: 40px; }
+  /* Year in its own column, staying in view beside that year's articles. */
+  .press-year-head { grid-column: 1; grid-row: 1 / span 60; position: sticky; top: 80px; align-self: start; padding-top: 30px; }
+  .press-year > .press-item { grid-column: 2; }
+  .press-item.has-clips { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 32px; }
+  .press-item.has-clips .press-clips { margin-top: 0; flex-direction: column; }
+}
+.in-press { margin: 28px 0 0; max-width: 640px; }
+.in-press .eyebrow { margin-bottom: .5rem; }
+.in-press ul { list-style: none; padding: 0; margin: 0; }
+.in-press li { padding: 10px 0; border-top: 1px solid var(--line); font-size: .95rem; }
+.in-press li a { color: var(--ink); text-decoration-color: var(--accent); text-underline-offset: 4px; }
+.in-press li a:hover { color: var(--accent); }
+.in-press li span { color: var(--muted); margin-left: 6px; }

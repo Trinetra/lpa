@@ -24,7 +24,7 @@ import requests
 import secrets
 from collections import defaultdict
 from bson import ObjectId
-from fastapi import FastAPI, APIRouter, HTTPException, Request, Response, UploadFile, File, Form, Depends, Query, Header
+from fastapi import FastAPI, APIRouter, BackgroundTasks, HTTPException, Request, Response, UploadFile, File, Form, Depends, Query, Header
 from fastapi.responses import StreamingResponse, RedirectResponse
 from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from starlette.middleware.cors import CORSMiddleware
@@ -4667,14 +4667,25 @@ async def _save_website_content(owner_id: str, field: str, value: list) -> dict:
     await db.website_content.update_one({"owner_id": owner_id}, {"$set": {field: value}}, upsert=True)
     return await _render_website(owner_id)
 
-async def _render_website(owner_id: str) -> dict:
+async def _write_site(owner_id: str) -> dict:
+    """Re-renders every generated part of the site — homepage, past events and
+    press link to each other (press tags events and productions), so a save in
+    any of them can change the others."""
     content = await _website_content(owner_id)
+    shown = [p for p in content["productions"] if p["show_on_website"]]
+    archive = [d async for d in db.website_archive.find({"owner_id": owner_id, "published": True}).sort("date", -1)]
+    press = [d async for d in db.website_press.find({"owner_id": owner_id, "published": True}).sort([("date", -1), ("created_at", -1)])]
     try:
-        website_service.write_sections({**content, "productions": [p for p in content["productions"] if p["show_on_website"]]})
+        website_service.write_sections({**content, "productions": shown}, press)
+        website_service.write_archive(archive, press)
+        website_service.write_press(press, {str(a["_id"]): a["title"] for a in archive}, {p["id"]: p["title"] for p in shown})
     except Exception as e:
         logger.error(f"Website re-render failed: {e}")
         raise HTTPException(status_code=500, detail="Saved, but the website couldn't be updated — please tell Prashanth")
-    return _ser_website_content(content)
+    return content
+
+async def _render_website(owner_id: str) -> dict:
+    return _ser_website_content(await _write_site(owner_id))
 
 def _ser_website_content(doc: dict) -> dict:
     return {k: doc.get(k, []) for k in ("productions", "videos", "gallery")}
@@ -4735,6 +4746,7 @@ async def put_website_productions(body: List[WebsiteProduction], user: dict = De
         await db.library_venues.delete_many({"owner_id": owner_id, "production_id": {"$in": removed}})
         for coll in (db.tours, db.performances):
             await coll.update_many({"owner_id": owner_id, "production_id": {"$in": removed}}, {"$set": {"production_id": None}})
+        await db.website_press.update_many({"owner_id": owner_id}, {"$pull": {"production_ids": {"$in": removed}}})
     return await _render_website(owner_id)
 
 @api_router.put("/website/videos")
@@ -5124,13 +5136,7 @@ def _valid_iso_date(value: Optional[str], field: str) -> Optional[str]:
         raise HTTPException(status_code=400, detail=f"{field} must be a date")
 
 async def _rerender_archive(owner_id: str) -> None:
-    cur = db.website_archive.find({"owner_id": owner_id, "published": True}).sort("date", -1)
-    entries = [d async for d in cur]
-    try:
-        website_service.write_archive(entries)
-    except Exception as e:
-        logger.error(f"Past events re-render failed: {e}")
-        raise HTTPException(status_code=500, detail="Saved, but the website couldn't be updated — please tell Prashanth")
+    await _write_site(owner_id)
 
 async def _get_owned_archive(entry_id: str, owner_id: str) -> dict:
     try:
@@ -5247,9 +5253,176 @@ async def upload_archive_photo(entry_id: str, file: UploadFile = File(...), user
 async def delete_archive_entry(entry_id: str, user: dict = Depends(get_current_user)):
     current = await _get_owned_archive(entry_id, user["_id"])
     await db.website_archive.delete_one({"_id": current["_id"]})
+    await db.website_press.update_many({"owner_id": user["_id"]}, {"$pull": {"archive_ids": entry_id}})
     await _rerender_archive(user["_id"])
     for p in current.get("photos", []):
         website_service.delete_photo_files(p)
+    return {"ok": True}
+
+# --------------- Website press coverage -----------------
+# Articles about her work, published on www.pravaahacfm.com/press: a link to
+# the newspaper's page and/or scanned clippings (kept in the app; shown on the
+# site only if she chooses), tagged to past events and productions. Saving a
+# link also looks up / requests a Wayback Machine copy in the background.
+class PressClipping(BaseModel):
+    src: str
+
+class PressItemIn(BaseModel):
+    headline: Optional[str] = Field(default=None, max_length=300)
+    publication: str = Field(min_length=1, max_length=200)
+    author: Optional[str] = Field(default=None, max_length=200)
+    date: str  # "YYYY-MM-DD", or "YYYY" when only the year is known
+    url: Optional[str] = Field(default=None, max_length=2000)
+    url_dead: bool = False  # original link gone — link the archived copy instead
+    archive_url: Optional[str] = Field(default=None, max_length=2000)
+    quote: Optional[str] = Field(default=None, max_length=1000)
+    featured: bool = False  # quote shown on the homepage
+    published: bool = False
+    show_clippings: bool = False
+    archive_ids: List[str] = []
+    production_ids: List[str] = []
+    clippings: List[PressClipping] = []  # order; uploads go through /clippings
+
+class PressLookupIn(BaseModel):
+    url: str = Field(max_length=2000)
+
+def ser_press_item(d: dict) -> dict:
+    return {
+        "id": str(d["_id"]),
+        **{k: d.get(k) for k in ("headline", "publication", "author", "date", "url", "archive_url", "quote")},
+        **{k: d.get(k, False) for k in ("url_dead", "featured", "published", "show_clippings")},
+        **{k: d.get(k, []) for k in ("archive_ids", "production_ids", "clippings")},
+    }
+
+def _web_url_or_400(value: Optional[str], label: str) -> Optional[str]:
+    value = (value or "").strip()
+    if not value:
+        return None
+    if not re.match(r"^https?://[^\s/]+\.[^\s]+$", value):
+        raise HTTPException(status_code=400, detail=f"The {label} should be a full web address starting with https://")
+    return value
+
+async def _press_fields(body: PressItemIn, owner_id: str) -> dict:
+    d = body.date.strip()
+    if re.fullmatch(r"\d{4}", d):
+        if not 1950 <= int(d) <= datetime.now(timezone.utc).year:
+            raise HTTPException(status_code=400, detail=f"{d} doesn't look like the right year")
+    else:
+        d = _valid_iso_date(d, "Date")
+        if not d:
+            raise HTTPException(status_code=400, detail="Please give the date, or at least the year")
+    events = {str(x["_id"]) async for x in db.website_archive.find({"owner_id": owner_id}, {"_id": 1})}
+    works = {str(x["_id"]) async for x in db.productions.find({"owner_id": owner_id}, {"_id": 1})}
+    if any(a not in events for a in body.archive_ids) or any(w not in works for w in body.production_ids):
+        raise HTTPException(status_code=400, detail="Unknown past event or production — please reload the page")
+    clean = lambda v: (v or "").strip() or None
+    quote = clean(body.quote)
+    if body.featured and not quote:
+        raise HTTPException(status_code=400, detail="Add a quote to show this on the homepage")
+    url = _web_url_or_400(body.url, "article link")
+    return {
+        "headline": clean(body.headline), "publication": body.publication.strip(), "author": clean(body.author),
+        "date": d, "url": url, "url_dead": body.url_dead and bool(url),
+        "archive_url": _web_url_or_400(body.archive_url, "archived copy link"),
+        "quote": quote, "featured": body.featured, "published": body.published, "show_clippings": body.show_clippings,
+        "archive_ids": list(dict.fromkeys(body.archive_ids)), "production_ids": list(dict.fromkeys(body.production_ids)),
+    }
+
+async def _get_owned_press(item_id: str, owner_id: str) -> dict:
+    try:
+        doc = await db.website_press.find_one({"_id": ObjectId(item_id), "owner_id": owner_id})
+    except Exception:
+        doc = None
+    if not doc:
+        raise HTTPException(status_code=404, detail="Article not found")
+    return doc
+
+async def _archive_press_link(item_id: ObjectId, owner_id: str, url: str) -> None:
+    """Background: find or make a Wayback Machine copy, store it unless she
+    has since changed the link or filled one in herself, then re-render."""
+    snapshot = await website_service.wayback_copy(url)
+    if not snapshot:
+        logger.info(f"No Wayback copy for press link {url}")
+        return
+    res = await db.website_press.update_one({"_id": item_id, "url": url, "archive_url": None}, {"$set": {"archive_url": snapshot}})
+    if res.modified_count:
+        try:
+            await _write_site(owner_id)
+        except HTTPException:
+            pass
+
+def _queue_wayback(doc: dict, background: BackgroundTasks) -> None:
+    if doc.get("url") and not doc.get("archive_url"):
+        background.add_task(_archive_press_link, doc["_id"], doc["owner_id"], doc["url"])
+
+@api_router.get("/website/press")
+async def get_website_press(user: dict = Depends(get_current_user)):
+    owner_id = user["_id"]
+    items = [ser_press_item(d) async for d in db.website_press.find({"owner_id": owner_id}).sort([("date", -1), ("created_at", -1)])]
+    events = [{"id": str(a["_id"]), "title": a["title"], "date": a.get("date"), "published": a.get("published", False)}
+              async for a in db.website_archive.find({"owner_id": owner_id}).sort("date", -1)]
+    works = [{"id": p["id"], "title": p["title"], "show_on_website": p["show_on_website"]}
+             for p in (await _website_content(owner_id))["productions"]]
+    return {"items": items, "events": events, "productions": works}
+
+@api_router.post("/website/press/lookup")
+async def lookup_press_link(body: PressLookupIn, user: dict = Depends(get_current_user)):
+    try:
+        return await website_service.fetch_article_meta(body.url)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+@api_router.post("/website/press")
+async def create_press_item(body: PressItemIn, background: BackgroundTasks, user: dict = Depends(get_current_user)):
+    doc = {**await _press_fields(body, user["_id"]), "owner_id": user["_id"], "clippings": [],
+           "created_at": datetime.now(timezone.utc).isoformat()}
+    res = await db.website_press.insert_one(doc)
+    doc["_id"] = res.inserted_id
+    await _write_site(user["_id"])
+    _queue_wayback(doc, background)
+    return ser_press_item(doc)
+
+@api_router.put("/website/press/{item_id}")
+async def update_press_item(item_id: str, body: PressItemIn, background: BackgroundTasks, user: dict = Depends(get_current_user)):
+    current = await _get_owned_press(item_id, user["_id"])
+    known = {c["src"]: c for c in current.get("clippings", [])}
+    if any(c.src not in known for c in body.clippings):
+        raise HTTPException(status_code=400, detail="Unknown clipping — please reload the page")
+    clippings = [known[c.src] for c in body.clippings]
+    fields = await _press_fields(body, user["_id"])
+    if fields["url"] != current.get("url") and body.archive_url == current.get("archive_url"):
+        fields["archive_url"] = None  # new link: its old archived copy no longer matches
+    await db.website_press.update_one({"_id": current["_id"]}, {"$set": {**fields, "clippings": clippings}})
+    await _write_site(user["_id"])
+    kept = {c["src"] for c in clippings}
+    for c in current.get("clippings", []):
+        if c["src"] not in kept:
+            website_service.delete_photo_files(c)
+    doc = await db.website_press.find_one({"_id": current["_id"]})
+    _queue_wayback(doc, background)
+    return ser_press_item(doc)
+
+@api_router.post("/website/press/{item_id}/clippings")
+async def upload_press_clipping(item_id: str, file: UploadFile = File(...), user: dict = Depends(get_current_user)):
+    current = await _get_owned_press(item_id, user["_id"])
+    data = await file.read()
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="That file is over 25 MB")
+    try:
+        clip = website_service.save_clipping(data)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    await db.website_press.update_one({"_id": current["_id"]}, {"$push": {"clippings": clip}})
+    await _write_site(user["_id"])
+    return ser_press_item(await db.website_press.find_one({"_id": current["_id"]}))
+
+@api_router.delete("/website/press/{item_id}")
+async def delete_press_item(item_id: str, user: dict = Depends(get_current_user)):
+    current = await _get_owned_press(item_id, user["_id"])
+    await db.website_press.delete_one({"_id": current["_id"]})
+    await _write_site(user["_id"])
+    for c in current.get("clippings", []):
+        website_service.delete_photo_files(c)
     return {"ok": True}
 
 # --------------- Events (workshops) -----------------

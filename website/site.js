@@ -316,3 +316,20 @@ if (instaCards.length) {
   }), { rootMargin: "400px 0px" });
   instaCards.forEach((c) => io.observe(c));
 }
+
+// Press page: "Press (n)" links from Works arrive as press?work=<id>; the
+// chips at the top filter to one production's articles without a reload.
+const pressFilter = document.querySelector(".press-filter");
+if (pressFilter) {
+  const showWork = (id) => {
+    document.querySelectorAll(".press-item").forEach((it) => { it.hidden = !!id && !it.dataset.works.split(" ").includes(id); });
+    document.querySelectorAll(".press-year").forEach((y) => { y.hidden = !y.querySelector(".press-item:not([hidden])"); });
+    pressFilter.querySelectorAll("a").forEach((a) => a.setAttribute("aria-current", String(a.dataset.work === (id || ""))));
+  };
+  pressFilter.querySelectorAll("a").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault();
+    history.replaceState(null, "", a.href);
+    showWork(a.dataset.work);
+  }));
+  showWork(new URLSearchParams(location.search).get("work") || "");
+}

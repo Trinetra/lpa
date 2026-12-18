@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, formatApiErrorDetail } from "@/lib/api";
 import { toast } from "sonner";
-import { ArrowUp, ArrowDown, Trash2, Plus, ExternalLink, Upload, Eye, EyeOff } from "lucide-react";
+import { ArrowUp, ArrowDown, Trash2, Plus, ExternalLink, Upload, Eye, EyeOff, X, Star, FileText, Wand2 } from "lucide-react";
 
-// Edits the Works, Watch and Gallery sections of www.pravaahacfm.com. Each tab
+// Edits the Works, Watch, Gallery and Press sections of www.pravaahacfm.com. Each tab
 // edits a local copy and saves the whole list; the backend re-renders that
 // section of the static site immediately.
 const SITE = "https://www.pravaahacfm.com";
@@ -501,11 +501,281 @@ function PastEventsTab() {
   );
 }
 
+// Press coverage: articles (a link and/or scanned clippings) tagged to past
+// events and productions. Shown on /press, featured quotes on the homepage,
+// "In the press" under tagged past events, "Press (n)" under tagged Works.
+const fmtPressDate = (d) => (/^\d{4}$/.test(d || "") ? d : fmtDay(d));
+
+function TagPicker({ label, hint, options, selected, onChange, testid }) {
+  const byId = Object.fromEntries(options.map((o) => [o.id, o]));
+  const left = options.filter((o) => !selected.includes(o.id));
+  return (
+    <Field label={label} hint={hint}>
+      {selected.length > 0 && (
+        <div className="flex flex-wrap gap-2 pb-1">
+          {selected.map((id) => (
+            <span key={id} className="text-xs rounded px-2 py-1 flex items-center gap-1" style={{ border: "1px solid var(--border)" }}>
+              {byId[id]?.label || "Removed"}
+              <button type="button" onClick={(x) => { x.preventDefault(); onChange(selected.filter((y) => y !== id)); }} title="Remove" className="p-0.5">
+                <X size={12} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      {left.length > 0 && (
+        <select className={inputCls} value="" data-testid={testid} onChange={(x) => x.target.value && onChange([...selected, x.target.value])}>
+          <option value="">Add…</option>
+          {left.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
+        </select>
+      )}
+    </Field>
+  );
+}
+
+function PressEditor({ item, events, productions, onDone, onChanged }) {
+  const [e, setE] = useState(() => ({ ...item, clippings: item.clippings || [], archive_ids: item.archive_ids || [], production_ids: item.production_ids || [] }));
+  const [yearOnly, setYearOnly] = useState(/^\d{4}$/.test(item.date || ""));
+  const [saving, setSaving] = useState(false);
+  const [looking, setLooking] = useState(false);
+  const [uploading, setUploading] = useState(0);
+  const set = (k, v) => setE((x) => ({ ...x, [k]: v }));
+
+  const lookup = async () => {
+    setLooking(true);
+    try {
+      const { data } = await api.post("/website/press/lookup", { url: e.url });
+      const filled = Object.entries(data).filter(([k, v]) => v && !e[k]);
+      if (!filled.length) { toast("Nothing new found on that page — the details are as you've filled them"); return; }
+      setE((x) => ({ ...x, ...Object.fromEntries(filled) }));
+      if (data.date && !e.date) setYearOnly(false);
+      toast.success("Filled in from the article — please check it");
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err?.response?.data?.detail) || "Couldn't read that page — fill the details in by hand");
+    } finally {
+      setLooking(false);
+    }
+  };
+
+  const payload = () => ({
+    headline: e.headline, publication: e.publication, author: e.author, date: e.date, url: e.url,
+    url_dead: !!e.url_dead, archive_url: e.archive_url, quote: e.quote, featured: !!e.featured,
+    published: !!e.published, show_clippings: !!e.show_clippings, archive_ids: e.archive_ids,
+    production_ids: e.production_ids, clippings: e.clippings.map((c) => ({ src: c.src })),
+  });
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const r = e.id ? await api.put(`/website/press/${e.id}`, payload()) : await api.post("/website/press", payload());
+      toast.success(e.published ? "Saved — live on the website" : "Saved (not shown on the website yet)");
+      onChanged();
+      if (e.id) onDone(); else setE((x) => ({ ...x, id: r.data.id }));
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err?.response?.data?.detail) || "Couldn't save");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const upload = async (files) => {
+    for (const file of files) {
+      setUploading((n) => n + 1);
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const r = await api.post(`/website/press/${e.id}/clippings`, form, { headers: { "Content-Type": "multipart/form-data" } });
+        setE((x) => ({ ...x, clippings: r.data.clippings }));
+        onChanged();
+      } catch (err) {
+        toast.error(formatApiErrorDetail(err?.response?.data?.detail) || `Couldn't upload ${file.name}`);
+      } finally {
+        setUploading((n) => n - 1);
+      }
+    }
+  };
+
+  const remove = async () => {
+    if (!window.confirm(`Delete this ${e.publication || ""} article and its scans?`)) return;
+    try {
+      await api.delete(`/website/press/${e.id}`);
+      toast.success("Deleted");
+      onChanged();
+      onDone();
+    } catch (err) {
+      toast.error(formatApiErrorDetail(err?.response?.data?.detail) || "Couldn't delete");
+    }
+  };
+
+  return (
+    <div className="px-6 py-5 space-y-3" data-testid="press-editor">
+      <Field label="Article link" hint="Optional for print-only articles. Paste the link, then tap Fill in to copy the headline, paper, writer and date from the page.">
+        <div className="flex gap-2">
+          <input className={inputCls} value={e.url || ""} placeholder="https://www.thehindu.com/…" onChange={(x) => set("url", x.target.value)} data-testid="press-url" />
+          <button type="button" className="btn-ghost text-xs flex items-center gap-1 shrink-0" onClick={lookup} disabled={looking || !(e.url || "").trim()} data-testid="press-lookup">
+            <Wand2 size={12} /> {looking ? "Reading…" : "Fill in"}
+          </button>
+        </div>
+      </Field>
+      <Field label="Headline" hint="Optional — leave empty for a quote without an article.">
+        <input className={inputCls} value={e.headline || ""} onChange={(x) => set("headline", x.target.value)} data-testid="press-headline" />
+      </Field>
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Field label="Newspaper / magazine"><input className={inputCls} value={e.publication || ""} placeholder="e.g. The Hindu" onChange={(x) => set("publication", x.target.value)} data-testid="press-publication" /></Field>
+        <Field label="Written by" hint="Optional"><input className={inputCls} value={e.author || ""} placeholder="e.g. Rupa Srikanth" onChange={(x) => set("author", x.target.value)} /></Field>
+      </div>
+      <div className="flex gap-3 flex-wrap items-end">
+        {yearOnly ? (
+          <Field label="Year"><input className={inputCls} inputMode="numeric" maxLength={4} style={{ width: 110 }} value={e.date || ""} placeholder="2009"
+            onChange={(x) => set("date", x.target.value.replace(/\D/g, ""))} data-testid="press-year" /></Field>
+        ) : (
+          <Field label="Date"><input type="date" className={inputCls} value={e.date || ""} onChange={(x) => set("date", x.target.value)} data-testid="press-date" /></Field>
+        )}
+        <label className="flex items-center gap-2 text-sm cursor-pointer pb-2">
+          <input type="checkbox" checked={yearOnly} onChange={(x) => { setYearOnly(x.target.checked); set("date", x.target.checked ? (e.date || "").slice(0, 4) : ""); }} />
+          I only know the year
+        </label>
+      </div>
+      <Field label="Quote" hint="A line or two from the article, without quote marks. Shown on the press page — and on the homepage if you feature it.">
+        <textarea className={inputCls} rows={3} value={e.quote || ""} onChange={(x) => set("quote", x.target.value)} data-testid="press-quote" />
+      </Field>
+      <label className="flex items-center gap-2 text-sm cursor-pointer" data-testid="press-featured">
+        <input type="checkbox" checked={!!e.featured} onChange={(x) => set("featured", x.target.checked)} />
+        Feature this quote on the homepage
+      </label>
+
+      <TagPicker label="About which past events" hint="Optional. The article is listed under these on the Past events page."
+        options={events.map((v) => ({ id: v.id, label: `${v.title} · ${fmtDay(v.date)}${v.published ? "" : " (hidden)"}` }))}
+        selected={e.archive_ids} onChange={(v) => set("archive_ids", v)} testid="press-events" />
+      <TagPicker label="About which productions" hint="Optional. Adds a “Press” link under the production on the homepage."
+        options={productions.map((p) => ({ id: p.id, label: `${p.title}${p.show_on_website ? "" : " (hidden)"}` }))}
+        selected={e.production_ids} onChange={(v) => set("production_ids", v)} testid="press-productions" />
+
+      <div className="uppercase-label pt-2">Scans of the clipping</div>
+      {!e.id ? (
+        <div className="text-xs" style={{ color: "var(--text-muted)" }}>Save this article once, then you can add scans (photos or PDF).</div>
+      ) : (
+        <>
+          {e.clippings.map((c, i) => (
+            <div key={c.src} className="flex gap-3 items-center rounded p-3" style={{ border: "1px solid var(--border)" }}>
+              <a href={`${SITE}/${c.src}`} target="_blank" rel="noopener noreferrer" className="shrink-0">
+                {c.kind === "pdf"
+                  ? <div className="rounded flex items-center justify-center" style={{ width: 64, height: 80, border: "1px solid var(--border)" }}><FileText size={22} /></div>
+                  : <img src={`${SITE}/${c.src_sm}`} alt="" className="rounded" style={{ width: 64, height: 80, objectFit: "cover", objectPosition: "top" }} />}
+              </a>
+              <RowControls i={i} count={e.clippings.length} testid="press-clip" onMove={(a, d) => set("clippings", move(e.clippings, a, d))}
+                onRemove={(a) => set("clippings", e.clippings.filter((_, j) => j !== a))} />
+            </div>
+          ))}
+          <label className="btn-ghost text-xs flex items-center gap-1 cursor-pointer w-fit" data-testid="press-upload">
+            <Upload size={12} /> {uploading ? `Uploading ${uploading}…` : "Add scans"}
+            <input type="file" accept="image/*,application/pdf" multiple hidden disabled={!!uploading}
+              onChange={(x) => { const f = [...x.target.files]; x.target.value = ""; f.length && upload(f); }} />
+          </label>
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>New scans are saved straight away; reordering and removals need Save.</div>
+          <label className="flex items-center gap-2 text-sm cursor-pointer" data-testid="press-show-clippings">
+            <input type="checkbox" checked={!!e.show_clippings} onChange={(x) => set("show_clippings", x.target.checked)} />
+            Show the scans on the website
+          </label>
+          <div className="text-xs" style={{ color: "var(--text-muted)" }}>Off: they stay here as your private archive. The article itself belongs to the newspaper, so only turn this on if you're comfortable sharing the full page.</div>
+        </>
+      )}
+
+      {(e.url || "").trim() && (
+        <>
+          <Field label="Archived copy" hint="Filled in automatically a minute or so after you save (a copy kept by the Internet Archive, in case the newspaper removes the article). You can also paste one yourself.">
+            <input className={inputCls} value={e.archive_url || ""} placeholder="https://web.archive.org/web/…" onChange={(x) => set("archive_url", x.target.value)} />
+          </Field>
+          <label className="flex items-center gap-2 text-sm cursor-pointer">
+            <input type="checkbox" checked={!!e.url_dead} onChange={(x) => set("url_dead", x.target.checked)} />
+            The original link no longer works — link to the archived copy instead
+          </label>
+        </>
+      )}
+
+      <label className="flex items-center gap-2 text-sm pt-2 cursor-pointer" data-testid="press-published">
+        <input type="checkbox" checked={!!e.published} onChange={(x) => set("published", x.target.checked)} />
+        Show on the website
+      </label>
+      <div className="flex gap-2 flex-wrap pt-1">
+        <button type="button" className="btn-pill" onClick={save} disabled={saving || !(e.publication || "").trim() || !e.date} data-testid="press-save">
+          {saving ? "Saving…" : "Save"}
+        </button>
+        <button type="button" className="btn-ghost" onClick={onDone}>Close</button>
+        {e.id && <button type="button" className="btn-ghost ml-auto" style={{ color: "var(--error)" }} onClick={remove}>Delete article</button>}
+      </div>
+    </div>
+  );
+}
+
+function PressTab() {
+  const [data, setData] = useState(null);
+  const [editing, setEditing] = useState(null); // item object (new items have no id)
+  const load = () => api.get("/website/press").then((r) => setData(r.data)).catch(() => setData(false));
+  useEffect(() => { load(); }, []);
+
+  if (data === null) return <div className="uppercase-label">Loading…</div>;
+  if (data === false) return <div className="uppercase-label">Couldn't load press coverage.</div>;
+
+  if (editing) {
+    return (
+      <div className="surface">
+        <PressEditor item={editing} events={data.events} productions={data.productions} onChanged={load}
+          onDone={() => { setEditing(null); load(); }} />
+      </div>
+    );
+  }
+
+  return (
+    <section>
+      <div className="flex justify-between items-center mb-3 flex-wrap gap-2">
+        <div className="uppercase-label">Articles ({data.items.length})</div>
+        <div className="flex gap-3 items-center">
+          <a href={`${SITE}/press`} target="_blank" rel="noopener noreferrer" className="btn-ghost text-xs flex items-center gap-1">
+            <ExternalLink size={12} /> View page
+          </a>
+          <button type="button" className="btn-ghost text-sm flex items-center gap-1" data-testid="press-new"
+            onClick={() => setEditing({ publication: "", date: "", published: true, featured: false, show_clippings: false, archive_ids: [], production_ids: [], clippings: [] })}>
+            <Plus size={14} /> New article
+          </button>
+        </div>
+      </div>
+      <div className="surface">
+        {data.items.length === 0 && (
+          <div className="p-6 text-center text-sm" style={{ color: "var(--text-muted)" }}>No articles yet.</div>
+        )}
+        {data.items.map((it, i) => (
+          <button key={it.id} type="button" onClick={() => setEditing(it)} data-testid={`press-item-${i}`}
+            className="w-full text-left px-6 py-3 flex justify-between items-center gap-4 text-sm"
+            style={{ borderTop: i ? "1px solid var(--border)" : "none" }}>
+            <div className="min-w-0">
+              <div className="font-serif-display text-lg truncate">{it.headline || (it.quote ? `“${it.quote}”` : it.publication)}</div>
+              <div style={{ color: "var(--text-muted)" }}>
+                {it.publication} · {fmtPressDate(it.date)}
+                {it.url ? " · link" : ""}{it.clippings.length ? ` · ${it.clippings.length} scan${it.clippings.length > 1 ? "s" : ""}` : ""}
+                {it.archive_ids.length + it.production_ids.length ? ` · ${it.archive_ids.length + it.production_ids.length} tagged` : ""}
+              </div>
+            </div>
+            <div className="flex items-center gap-3 shrink-0">
+              {it.featured && <Star size={14} style={{ color: "var(--primary)" }} aria-label="On the homepage" />}
+              <span className="uppercase-label" style={{ color: it.published ? "var(--success)" : "var(--text-muted)" }}>
+                {it.published ? "Live" : "Hidden"}
+              </span>
+            </div>
+          </button>
+        ))}
+      </div>
+      <p className="text-xs mt-3" style={{ color: "var(--text-muted)" }}>Starred articles have their quote on the homepage. Newest first.</p>
+    </section>
+  );
+}
+
 const TABS = [
   { key: "productions", label: "Productions" },
   { key: "videos", label: "Videos" },
   { key: "gallery", label: "Gallery" },
   { key: "past", label: "Past events" },
+  { key: "press", label: "Press" },
 ];
 
 export default function WebsitePage() {
@@ -544,6 +814,7 @@ export default function WebsitePage() {
       {content && tab === "videos" && <VideosTab initial={content.videos} onSaved={setContent} />}
       {content && tab === "gallery" && <GalleryTab initial={content.gallery} onSaved={setContent} />}
       {tab === "past" && <PastEventsTab />}
+      {tab === "press" && <PressTab />}
     </div>
   );
 }
